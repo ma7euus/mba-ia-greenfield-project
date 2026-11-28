@@ -1,7 +1,7 @@
 ---
 scope_type: phase
 related_phases: [3]
-status: decided
+status: pending
 date: 2026-11-27
 scope_description: "Phase 03 slice 1 — storage and byte path: S3-compatible storage, resumable 10 GB upload, draft pre-registration and lifecycle states, unique short URL, ranged streaming, download and read policy."
 covers_capabilities:
@@ -288,6 +288,67 @@ _Sibling slice:_ `video-processing` (queue, worker, processing and thumbnail) de
 
 ---
 
+## TD-10: S3 Client Library for the Storage Integration
+
+**Scope:** Backend
+
+**Capability:** Transversal — covers: Serviço de armazenamento de arquivos (vídeos e thumbnails); Upload de vídeos com suporte a arquivos de até 10GB sem impacto na performance; Reprodução via streaming (sem necessidade de download completo); Download do vídeo pelo usuário
+
+**Context:** TD-03, TD-04 and TD-08 rely on S3 operations that a client library must expose: `CreateMultipartUpload`, presigned `UploadPart`, `ListParts`, `CompleteMultipartUpload`, `AbortMultipartUpload`, `ListMultipartUploads`, `HeadObject` and presigned `GetObject` with response headers (`Content-Disposition` for download). TD-03 also needs two client instances with different endpoints (internal for server operations, public for signing). The worker (`video-processing/TD-03`) reuses the same storage helper. `nestjs-project` compiles to CommonJS (`module: nodenext`, no `"type": "module"`) and runs on `node:25.6.0-slim`, so the library must ship a CJS build. Nothing S3-related is installed yet.
+
+**Options:**
+
+### Option A: AWS SDK for JavaScript v3 (`@aws-sdk/client-s3` + `@aws-sdk/s3-request-presigner`)
+- Modular command-based clients (`new S3Client({ endpoint, region, forcePathStyle: true, credentials })` + `client.send(new XCommand(...))`); `getSignedUrl(client, command, { expiresIn })` presigns any command, including `UploadPartCommand` and `GetObjectCommand` with `ResponseContentDisposition`. Ships CJS (`dist-cjs`) and ESM builds; Node ≥ 20.
+- **Pros:** Every operation in TD-03/04/05/08 is a first-class command, including presigned `UploadPart`. Two `S3Client` instances with different `endpoint` values implement TD-03 directly. Vendor-neutral: the same code works against MinIO, Garage or AWS S3, keeping TD-01's "change only image and env" promise. Commands are plain objects, easy to assert in integration tests against the real MinIO.
+- **Cons:** Large dependency tree. Recent v3 versions add flexible checksums (CRC32) by default; against third-party S3 servers this can add `x-amz-checksum-*` / `x-amz-sdk-checksum-algorithm` to signed requests and break browser `PUT`s to presigned part URLs. The clients must set `requestChecksumCalculation: 'WHEN_REQUIRED'` and `responseChecksumValidation: 'WHEN_REQUIRED'`, and the SI-03.1 smoke test must cover it.
+
+### Option B: MinIO JavaScript client (`minio`)
+- `new Minio.Client({ endPoint, port, useSSL, accessKey, secretKey })` with high-level helpers (`putObject`, `statObject`, `presignedGetObject`, `presignedUrl(method, bucket, key, expiry, reqParams)`). Ships CJS; Node ≥ 16.
+- **Pros:** Smaller and simpler API for single-object put/get. Maintained by the MinIO vendor and tested against MinIO first.
+- **Cons:** Multipart is mostly internal: there is no public presigned-`UploadPart` helper, so per-part URLs need `presignedUrl('PUT', …, { uploadId, partNumber })` plus lower-level calls for initiate/list/complete, which is exactly the path TD-04 depends on. Ties the code to a client from an upstream that archived its community distribution (TD-01 context), weakening the "swap to Garage/S3 by env only" argument.
+
+**Recommendation:** Option A. It is the only option where every operation the slice needs, especially presigned `UploadPart` and `ListParts`, is a documented first-class API, and it keeps the storage code vendor-neutral as TD-01 assumes. The checksum default is the one known pitfall; it is handled by two client options and made a hard check in the SI-03.1 smoke test. **What would change this:** if the smoke test shows MinIO rejecting SDK v3 presigned parts even with `WHEN_REQUIRED` checksums, fall back to Option B for the multipart presign path only.
+
+**Decision:** _[pending]_
+
+**Depends on:** TD-01, TD-03.
+
+---
+
+## TD-11: Scheduler and Host Process for the Upload-Session Sweeper
+
+**Scope:** Backend
+
+**Capability:** Transversal — covers: Upload de vídeos com suporte a arquivos de até 10GB sem impacto na performance; Pré-cadastro automático do vídeo como rascunho ao iniciar o upload
+
+**Context:** TD-05 Option A decided an app-level sweeper that, periodically, aborts `uploading` sessions older than 24 h (marking them `upload_expired`, row locked `FOR UPDATE`) and aborts orphan multipart uploads found through `ListMultipartUploads` with no matching row. Something must trigger it on a schedule, and some process must own it. This slice declares `depends_on_slices: []`, while the queue (pg-boss, `video-processing/TD-01`) belongs to the sibling slice that depends on this one. The API runs as a single instance (inherited `phase-02-auth/TD-08` assumption), and the sweep is idempotent because each row is re-checked under lock.
+
+**Options:**
+
+### Option A: `@nestjs/schedule` in the API process (`@Interval` / `@Cron` on a `UploadSessionSweeper` provider)
+- `ScheduleModule.forRoot()` in the app module and a provider in the videos module with a decorated method that calls the sweep service. Use `@nestjs/schedule@^6` (CJS, peer `@nestjs/core ^10 || ^11`); the `12.x` line is ESM-only.
+- **Pros:** Official Nest package with DI-native wiring; no dependency on the sibling slice, so this slice ships complete on its own. The sweep logic lives in a plain service that tests call directly; the decorator is only the trigger.
+- **Cons:** Adds a dependency. Runs once per API instance, so if the API is ever scaled out, every instance sweeps (safe because of the row lock and abort idempotency, but redundant).
+
+### Option B: pg-boss scheduled job (`boss.schedule('sweep-upload-sessions', cron)` + a `work()` handler)
+- Reuses the queue chosen in `video-processing/TD-01`. pg-boss guarantees a single scheduled run per cron tick across processes; the handler can run in the API or in the worker.
+- **Pros:** No extra dependency once pg-boss exists. Singleton execution even with several instances.
+- **Cons:** Makes this slice depend on the sibling slice (`depends_on_slices` would need `video-processing`, which already depends on this slice — a cycle) or forces the sweeper to be built later in `video-processing`. Inherits pg-boss's ESM-only packaging question (`pg-boss@12`, Node ≥ 22.12) into this slice.
+
+### Option C: Sweep loop inside the video worker process
+- The worker (`video-processing/TD-03`) runs the sweep on a timer next to job consumption.
+- **Pros:** Keeps periodic background work out of the API process.
+- **Cons:** Couples upload-session lifecycle (this slice) to the processing worker (sibling slice), with the same ordering problem as Option B; the worker gains a responsibility outside "process videos", against the project's Single Responsibility principle.
+
+**Recommendation:** Option A. It keeps this slice self-contained (no cycle with `video-processing`), uses the documented Nest primitive with a CJS build compatible with the current toolchain, and the sweep's row lock makes the multi-instance redundancy harmless. **What would change this:** if the API is deployed with several replicas and redundant sweeps become a cost, move the trigger to a pg-boss schedule (Option B) after `video-processing` lands; the sweep service itself does not change.
+
+**Decision:** _[pending]_
+
+**Depends on:** TD-05.
+
+---
+
 ## Decisions Summary
 
 | ID | Scope | Decision | Recommendation | Choice |
@@ -301,6 +362,8 @@ _Sibling slice:_ `video-processing` (queue, worker, processing and thumbnail) de
 | TD-07 | Backend | Short unique public identifier | A — 11-char base64url + UNIQUE + retry | A |
 | TD-08 | Cross-layer | Streaming and download delivery | A — API authorizes, `302` to presigned GET | A |
 | TD-09 | Backend | Read access policy in Phase 03 | A — owner-only, `404` for others | A |
+| TD-10 | Backend | S3 client library | A — AWS SDK v3 (`@aws-sdk/client-s3` + `s3-request-presigner`) | _[pending]_ |
+| TD-11 | Backend | Upload-session sweeper scheduler | A — `@nestjs/schedule@^6` in the API process | _[pending]_ |
 
 ## Research Notes — byte path and upload-side partial failures
 
@@ -321,3 +384,4 @@ _Sibling slice:_ `video-processing` (queue, worker, processing and thumbnail) de
 - MinIO Community Edition image discontinuation (third-party reports): https://github.com/lobehub/lobehub/issues/9845 · https://news.ycombinator.com/item?id=45665452 · https://www.chainguard.dev/unchained/secure-and-free-minio-chainguard-containers
 - HTTP Range requests: https://www.rfc-editor.org/rfc/rfc9110.html#name-range-requests
 - npm registry (2026-11-27): `@aws-sdk/client-s3@3.1179.0`, `@aws-sdk/s3-request-presigner@3.1179.0`
+- npm registry (2026-11-28, TD-10/TD-11): `@aws-sdk/client-s3@3.1179.0` (CJS `dist-cjs` + ESM, Node ≥20), `minio@8.0.7` (Node ≥16), `@nestjs/schedule@12.0.4` (`type: module`, Node ≥20.19) and `@nestjs/schedule@6.1.3` (CJS, peer `@nestjs/core ^10 || ^11`), `pg-boss@12.40.0` (`type: module`, Node ≥22.12). Context7 MCP was still not connected; the AWS SDK v3 default-checksum behavior against MinIO must be confirmed via Context7 in `/plan-resolve` and in the SI-03.1 smoke test.
