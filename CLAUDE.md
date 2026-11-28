@@ -86,6 +86,13 @@ reviewing, etc.), decompose the request into its underlying subtasks and
 concerns, then identify which available skills match any of them and activate 
 those skills.
 
+## Phase 03 Planning Paths
+
+The Phase 03 challenge fixes the artifact paths, which differ from the pipeline's default `phase-NN-{slug}` derivation. Every pipeline skill (`research`, `plan-*`, `implement`) and every reader sub-agent prompt must use:
+
+- Decisions doc: `docs/decisions/technical-decisions-phase-03-videos.md` (`scope_type: phase`, `related_phases: [3]`). This single doc must hold every Phase 03 TD (no separate slice docs), including queue, worker and retry; external refs use `phase-03-videos/TD-NN`.
+- Phase directory: `docs/phases/phase-03-videos/` (not `phase-03-phase-03-videos/`), with `context.md`, `validation.md`, `library-refs.md`, the plan `phase-03-videos.md` and `progress.md`. The artifacts' `name:` frontmatter is `phase-03-videos`.
+
 ## Library Documentation Lookup
 
 Before implementing any feature, you MUST use the **context7** MCP tool to look up the relevant library APIs and official documentation.

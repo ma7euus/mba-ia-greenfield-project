@@ -1,27 +1,29 @@
 ---
 scope_type: phase
 related_phases: [3]
-status: pending
+status: decided
 date: 2026-11-27
-scope_description: "Phase 03 slice 1 — storage and byte path: S3-compatible storage, resumable 10 GB upload, draft pre-registration and lifecycle states, unique short URL, ranged streaming, download and read policy."
+scope_description: "Phase 03 — Upload e Processamento de Vídeos: S3-compatible storage, resumable 10 GB upload, draft pre-registration and lifecycle states, unique short URL, ranged streaming and download, read policy, background queue, completion-to-enqueue consistency, FFmpeg video worker (duration, metadata, thumbnail) and retry/failure policy."
 covers_capabilities:
   - "Serviço de armazenamento de arquivos (vídeos e thumbnails)"
+  - "Serviço de processamento em segundo plano (filas)"
   - "Upload de vídeos com suporte a arquivos de até 10GB sem impacto na performance"
   - "Pré-cadastro automático do vídeo como rascunho ao iniciar o upload"
+  - "Processamento automático do vídeo após upload (extração de duração e metadados)"
+  - "Geração automática de thumbnail a partir de um frame do vídeo"
   - "URL única por vídeo, sem conflito com outros vídeos"
   - "Reprodução via streaming (sem necessidade de download completo)"
   - "Download do vídeo pelo usuário"
-depends_on_slices: []
 ---
 
-# Technical Decisions — Phase 03 (slice `phase-03-videos`): Storage, Upload e Entrega de Vídeos
+# Technical Decisions — Phase 03: Upload e Processamento de Vídeos
 
 _Subprojects in scope:_
 
-- `nestjs-project/` — owns the `videos` module (entity, migration, upload session, completion, read endpoints), the storage integration, the object-storage Compose service and the `S3_*` env contract. Every TD below covers it.
-- `next-frontend/` — no screen in this phase. The upload UI and the player arrive in Phases 04–05. The Cross-layer TDs (TD-03, TD-04, TD-08) fix the HTTP contract the frontend will consume later, so no frontend-only decision is open here.
+- `nestjs-project/` — owns the `videos` module (entity, migration, upload session, completion, read endpoints), the storage integration, the object-storage Compose service and the `S3_*` env contract, plus the queue integration, the job publication inside upload completion, the video worker entrypoint and Compose service (with FFmpeg), and the queue env contract. Every TD below covers it.
+- `next-frontend/` — no screen in this phase. The upload UI and the player arrive in Phases 04–05. The Cross-layer TDs (TD-03, TD-04, TD-08) fix the HTTP contract the frontend will consume later, and the frontend only reads `processing_status` through them, so no frontend-only decision is open here.
 
-_Sibling slice:_ `video-processing` (queue, worker, processing and thumbnail) declares `depends_on_slices: [phase-03-videos]`. This slice does not depend on it. The only touch points are the `processing_status` values defined in TD-06, which the worker writes, and the periodic sweeper of TD-05. TD-05 may use the scheduler chosen in `video-processing/TD-01`, but it does not require it.
+_Merged slices (2026-11-28):_ TD-12 to TD-15 (queue, completion-to-enqueue consistency, worker, retry policy) were researched as a separate slice doc, `technical-decisions-video-processing.md` (TD-01 to TD-04 there), and merged here because the Phase 03 deliverable is a single decisions document. Their decisions are unchanged. The worker writes the `processing_status` values defined in TD-06 (`processing`, `ready`, `failed`); the API writes `uploading`, `queued` and `upload_expired`.
 
 ---
 
@@ -62,7 +64,7 @@ _Sibling slice:_ `video-processing` (queue, worker, processing and thumbnail) de
 
 **Capability:** Serviço de armazenamento de arquivos (vídeos e thumbnails)
 
-**Context:** Three components must agree on the bucket name, the key format and who may do what: the API, the worker of the `video-processing` slice and the bucket bootstrap. The keys appear in the entity (`original_key`, `thumbnail_key`), in the worker and in the env contract (`S3_*` in Joi, Compose and `.env.example`). The key format also decides how cheaply one video's objects can be listed or deleted, which matters for Phase 04 deletion and for planning storage growth and cost.
+**Context:** Three components must agree on the bucket name, the key format and who may do what: the API, the worker (TD-14) and the bucket bootstrap. The keys appear in the entity (`original_key`, `thumbnail_key`), in the worker and in the env contract (`S3_*` in Joi, Compose and `.env.example`). The key format also decides how cheaply one video's objects can be listed or deleted, which matters for Phase 04 deletion and for planning storage growth and cost.
 
 **Options:**
 
@@ -160,7 +162,7 @@ _Sibling slice:_ `video-processing` (queue, worker, processing and thumbnail) de
 ### Option A: 10 GiB (10,737,418,240 bytes), fixed 64 MiB parts, 1 h part URLs, 24 h session, app-level sweeper
 - The client declares `sizeBytes` and `contentType`. The server computes `partCount = ceil(size / 64 MiB)`, at most 160, and signs only parts 1..`partCount`. At completion, every non-last part must equal `partSize`, and the sum must equal `sizeBytes` and be ≤ the maximum. `HeadObject` re-checks after completion. A periodic job aborts uploads older than 24 h and marks them `upload_expired`. It also aborts orphan multipart uploads found via `ListMultipartUploads` with no matching row. Initiate order: `CreateMultipartUpload` first, then insert the row; if the insert fails, abort the multipart on a best-effort basis.
 - **Pros:** Validation is deterministic. A lost part costs at most 64 MiB of re-upload. Cleanup is testable and does not depend on the server's lifecycle support.
-- **Cons:** Needs a scheduler. Nest `@nestjs/schedule` works, or the queue's cron (`video-processing/TD-01`).
+- **Cons:** Needs a scheduler. Nest `@nestjs/schedule` works, or the queue's cron (TD-12).
 
 ### Option B: Same limits, cleanup through a storage lifecycle rule (`AbortIncompleteMultipartUpload` after 1 day)
 - **Pros:** No cleanup code in the application.
@@ -184,7 +186,7 @@ _Sibling slice:_ `video-processing` (queue, worker, processing and thumbnail) de
 
 **Capability:** Pré-cadastro automático do vídeo como rascunho ao iniciar o upload
 
-**Context:** The draft is created when the upload starts, before the first byte. Phase 04 adds "draft → published". Phase 03 needs a lifecycle that the API, the worker (sibling slice), the sweeper and later the frontend all branch on. The model decides column nullability: duration, metadata and thumbnail stay null until `ready`. It also decides which component may perform each transition. `video-processing/TD-04` defines the retry and failure policy on top of this model.
+**Context:** The draft is created when the upload starts, before the first byte. Phase 04 adds "draft → published". Phase 03 needs a lifecycle that the API, the worker (TD-14), the sweeper and later the frontend all branch on. The model decides column nullability: duration, metadata and thumbnail stay null until `ready`. It also decides which component may perform each transition. TD-15 defines the retry and failure policy on top of this model.
 
 **Options:**
 
@@ -294,7 +296,7 @@ _Sibling slice:_ `video-processing` (queue, worker, processing and thumbnail) de
 
 **Capability:** Transversal — covers: Serviço de armazenamento de arquivos (vídeos e thumbnails); Upload de vídeos com suporte a arquivos de até 10GB sem impacto na performance; Reprodução via streaming (sem necessidade de download completo); Download do vídeo pelo usuário
 
-**Context:** TD-03, TD-04 and TD-08 rely on S3 operations that a client library must expose: `CreateMultipartUpload`, presigned `UploadPart`, `ListParts`, `CompleteMultipartUpload`, `AbortMultipartUpload`, `ListMultipartUploads`, `HeadObject` and presigned `GetObject` with response headers (`Content-Disposition` for download). TD-03 also needs two client instances with different endpoints (internal for server operations, public for signing). The worker (`video-processing/TD-03`) reuses the same storage helper. `nestjs-project` compiles to CommonJS (`module: nodenext`, no `"type": "module"`) and runs on `node:25.6.0-slim`, so the library must ship a CJS build. Nothing S3-related is installed yet.
+**Context:** TD-03, TD-04 and TD-08 rely on S3 operations that a client library must expose: `CreateMultipartUpload`, presigned `UploadPart`, `ListParts`, `CompleteMultipartUpload`, `AbortMultipartUpload`, `ListMultipartUploads`, `HeadObject` and presigned `GetObject` with response headers (`Content-Disposition` for download). TD-03 also needs two client instances with different endpoints (internal for server operations, public for signing). The worker (TD-14) reuses the same storage helper. `nestjs-project` compiles to CommonJS (`module: nodenext`, no `"type": "module"`) and runs on `node:25.6.0-slim`, so the library must ship a CJS build. Nothing S3-related is installed yet.
 
 **Options:**
 
@@ -310,7 +312,8 @@ _Sibling slice:_ `video-processing` (queue, worker, processing and thumbnail) de
 
 **Recommendation:** Option A. It is the only option where every operation the slice needs, especially presigned `UploadPart` and `ListParts`, is a documented first-class API, and it keeps the storage code vendor-neutral as TD-01 assumes. The checksum default is the one known pitfall; it is handled by two client options and made a hard check in the SI-03.1 smoke test. **What would change this:** if the smoke test shows MinIO rejecting SDK v3 presigned parts even with `WHEN_REQUIRED` checksums, fall back to Option B for the multipart presign path only.
 
-**Decision:** _[pending]_
+**Decision:** A (AWS SDK for JavaScript v3 — `@aws-sdk/client-s3` + `@aws-sdk/s3-request-presigner`)
+**Libraries:** @aws-sdk/client-s3, @aws-sdk/s3-request-presigner
 
 **Depends on:** TD-01, TD-03.
 
@@ -322,7 +325,7 @@ _Sibling slice:_ `video-processing` (queue, worker, processing and thumbnail) de
 
 **Capability:** Transversal — covers: Upload de vídeos com suporte a arquivos de até 10GB sem impacto na performance; Pré-cadastro automático do vídeo como rascunho ao iniciar o upload
 
-**Context:** TD-05 Option A decided an app-level sweeper that, periodically, aborts `uploading` sessions older than 24 h (marking them `upload_expired`, row locked `FOR UPDATE`) and aborts orphan multipart uploads found through `ListMultipartUploads` with no matching row. Something must trigger it on a schedule, and some process must own it. This slice declares `depends_on_slices: []`, while the queue (pg-boss, `video-processing/TD-01`) belongs to the sibling slice that depends on this one. The API runs as a single instance (inherited `phase-02-auth/TD-08` assumption), and the sweep is idempotent because each row is re-checked under lock.
+**Context:** TD-05 Option A decided an app-level sweeper that, periodically, aborts `uploading` sessions older than 24 h (marking them `upload_expired`, row locked `FOR UPDATE`) and aborts orphan multipart uploads found through `ListMultipartUploads` with no matching row. Something must trigger it on a schedule, and some process must own it. This slice declares `depends_on_slices: []`, while the queue (pg-boss, TD-12) belongs to the sibling slice that depends on this one. The API runs as a single instance (inherited `phase-02-auth/TD-08` assumption), and the sweep is idempotent because each row is re-checked under lock.
 
 **Options:**
 
@@ -332,20 +335,153 @@ _Sibling slice:_ `video-processing` (queue, worker, processing and thumbnail) de
 - **Cons:** Adds a dependency. Runs once per API instance, so if the API is ever scaled out, every instance sweeps (safe because of the row lock and abort idempotency, but redundant).
 
 ### Option B: pg-boss scheduled job (`boss.schedule('sweep-upload-sessions', cron)` + a `work()` handler)
-- Reuses the queue chosen in `video-processing/TD-01`. pg-boss guarantees a single scheduled run per cron tick across processes; the handler can run in the API or in the worker.
+- Reuses the queue chosen in TD-12. pg-boss guarantees a single scheduled run per cron tick across processes; the handler can run in the API or in the worker.
 - **Pros:** No extra dependency once pg-boss exists. Singleton execution even with several instances.
 - **Cons:** Makes this slice depend on the sibling slice (`depends_on_slices` would need `video-processing`, which already depends on this slice — a cycle) or forces the sweeper to be built later in `video-processing`. Inherits pg-boss's ESM-only packaging question (`pg-boss@12`, Node ≥ 22.12) into this slice.
 
 ### Option C: Sweep loop inside the video worker process
-- The worker (`video-processing/TD-03`) runs the sweep on a timer next to job consumption.
+- The worker (TD-14) runs the sweep on a timer next to job consumption.
 - **Pros:** Keeps periodic background work out of the API process.
 - **Cons:** Couples upload-session lifecycle (this slice) to the processing worker (sibling slice), with the same ordering problem as Option B; the worker gains a responsibility outside "process videos", against the project's Single Responsibility principle.
 
 **Recommendation:** Option A. It keeps this slice self-contained (no cycle with `video-processing`), uses the documented Nest primitive with a CJS build compatible with the current toolchain, and the sweep's row lock makes the multi-instance redundancy harmless. **What would change this:** if the API is deployed with several replicas and redundant sweeps become a cost, move the trigger to a pg-boss schedule (Option B) after `video-processing` lands; the sweep service itself does not change.
 
-**Decision:** _[pending]_
+**Decision:** A (`@nestjs/schedule@^6` in the API process)
+**Libraries:** @nestjs/schedule
+**Revisions:**
+- 2026-11-28 — After merging the `video-processing` slice into this doc, its `TD-01` (queue) is now TD-12 and its `TD-03` (worker) is TD-14; references in this TD's options were updated. The slice wording in this TD's Context and Options is historical. Rationale: the Phase 03 deliverable is a single decisions document. With one slice, Option B no longer creates a cross-slice cycle; the decision stays A on its remaining grounds (sweeper independent of the queue's ESM packaging question, documented Nest primitive), to be reconfirmed in `/plan-resolve`.
 
 **Depends on:** TD-05.
+
+---
+
+## TD-12: Background Job Queue
+
+**Scope:** Backend
+
+**Capability:** Serviço de processamento em segundo plano (filas)
+
+**Context:** The diagram leaves the queue as "TBD". Processing must run outside the request, without blocking the user. Three questions drive the choice: what survives a restart, what happens when a job is delivered twice, and how the API publishes a job atomically with the DB state change (TD-13). All options are at-least-once, so the consumer must be idempotent in every case. **Module format:** the current majors of `pg-boss` (12.x) and `@nestjs/bullmq` (12.x) ship as ESM (`"type": "module"`). The project compiles `nodenext` to CommonJS on Node 25, which supports `require(esm)`. `/plan-resolve` must confirm this via Context7, or pin `@nestjs/bullmq@11.x`, which is CJS with peer `bullmq ^6`.
+
+**Options:**
+
+### Option A: BullMQ + Redis (`@nestjs/bullmq`)
+- The API calls `queue.add('process', { videoId }, { jobId: videoId, attempts, backoff })`. The worker is a `@Processor` class extending `WorkerHost`. The worker renews a lock while processing, and a stalled job returns to `wait`.
+- **Pros:** The integration documented by NestJS. Rich features: rate limits, flows, and repeatable jobs for the upload sweeper. `jobId` deduplicates while the original job is retained.
+- **Cons:** A new stateful service. Redis needs AOF and `maxmemory-policy noeviction`, or jobs are lost on restart or eviction. Enqueue is not transactional with Postgres, so TD-13 needs an outbox or reconciliation. A blocked event loop can stall the lock.
+
+### Option B: RabbitMQ (official Nest `Transport.RMQ` from `@nestjs/microservices`, with `amqplib` + `amqp-connection-manager`)
+- The API publishes to a durable quorum queue with publisher confirms. The worker runs with `noAck: false` and `prefetchCount: 1`, and calls `channel.ack()` only after the `ready`/`failed` commit. Poison messages are dead-lettered once the quorum queue `delivery-limit` is reached (default 20 in 4.x, to be lowered to 3).
+- **Pros:** Explicit ack after commit and broker-side backpressure. Exchanges fan out a `video.ready` event to future consumers. Consumers can be written in any language. Processing load stays off Postgres.
+- **Cons:** The highest operational cost: a broker service, its topology and its management. Delayed retry needs TTL+DLX or a plugin. `consumer_timeout` (default 30 min) redelivers long FFmpeg jobs unless raised per queue (`x-consumer-timeout`). Enqueue is still not transactional with Postgres, so TD-13 needs an outbox. A single node gets no quorum replication benefit.
+
+### Option C: PostgreSQL-backed queue (`pg-boss`)
+- Jobs are rows in a `pgboss` schema in the existing database. The API calls `boss.send('video.process', { videoId }, { singletonKey: videoId, retryLimit, retryBackoff })`, and the worker calls `boss.work(...)`. `send()` accepts a `db` adapter, so the job is inserted in the same transaction that flips the video to `queued`.
+- **Pros:** No new infrastructure, and jobs persist like the rest of the data. Transactional enqueue removes the TD-13 dual write. Built-in retries, backoff, `expireInSeconds`/heartbeat, a dead-letter queue, and cron `schedule()` for the sweeper.
+- **Cons:** Polling-based and slower than Redis, which does not matter at this scale. Load lands on Postgres. Not an official Nest module, so it needs a thin provider. ESM-only in its current major.
+
+**Recommendation:** Option C (pg-boss). The decisive operational consequence is the half-failure "DB committed, queue unavailable", which cannot happen because both live in one transaction. Postgres is already the system of record the worker must update. **What would change this:** if processing throughput or fan-out to several consumer types becomes a requirement, or the team prefers the NestJS-documented path, Option A (BullMQ) is preferable. That choice then requires a persistent Redis (AOF, `noeviction`) and TD-13 Option B or C. RabbitMQ only wins when consumers in other languages or cross-service routing appear.
+
+**Decision:** C (PostgreSQL-backed queue — `pg-boss`)
+
+---
+
+## TD-13: Upload Completion → Enqueue Consistency and Idempotency
+
+**Scope:** Backend
+
+**Capability:** Transversal — covers: Serviço de processamento em segundo plano (filas); Processamento automático do vídeo após upload (extração de duração e metadados)
+
+**Context:** Scenarios this TD must handle:
+
+1. Storage completes the object, but the API crashes before replying, and the client repeats `complete`.
+2. The DB commits, but the queue publish fails.
+3. The worker receives the same job twice.
+
+The operation key is `videoId`. A repeated `CompleteMultipartUpload` returns `NoSuchUpload`, so the API detects "already completed" from `HeadObject` plus the DB state. Ownership is checked before any storage call (TD-09).
+
+**Options:**
+
+### Option A: Transactional enqueue (requires TD-12 Option C)
+- `complete` loads the video `FOR UPDATE`, scoped to the owner channel. If `uploading`, it completes the multipart (or detects completion), sets `queued`, and calls `boss.send(..., { db: tx, singletonKey: videoId })` in the same transaction. If the video is already `queued`, `processing` or `ready`, it returns `200` with the current state and creates no job.
+- **Pros:** No dual write. A repeated `complete` is a no-op by state. The simplest to test.
+- **Cons:** Ties consistency to a Postgres-backed queue.
+
+### Option B: Transactional outbox + relay
+- The same transaction writes an `outbox` row. A relay publishes it to BullMQ or RabbitMQ and marks it sent, and the broker deduplicates by `jobId = videoId`.
+- **Pros:** Broker-agnostic and well-known.
+- **Cons:** A new table, a relay process, and the relay's tests.
+
+### Option C: Persisted state + periodic reconciliation
+- `complete` commits `queued`, then publishes on a best-effort basis. A sweeper re-enqueues videos stuck in `queued` with no job for more than N minutes, deduplicating by `jobId`.
+- **Pros:** No extra table, and it reuses the upload sweeper.
+- **Cons:** Recovery latency equals the sweep interval, and the "stuck" threshold is a heuristic.
+
+**Consumer side (every option):** the worker first runs `UPDATE … SET processing_status='processing' WHERE id=$1 AND processing_status IN ('queued','processing')`. It writes results with `WHERE processing_status='processing'`. A job for a `ready` video is acknowledged without effects. The thumbnail key is deterministic, so a re-run overwrites the same object.
+
+**Recommendation:** Option A if TD-12 is pg-boss. Otherwise Option C, which is proportional to a single-worker project; Option B is reserved for several brokers or consumers. **What would change this:** if a recovery delay of minutes is unacceptable with a broker queue, Option B is required.
+
+**Decision:** A (Transactional enqueue — job inserted in the same transaction as `queued`)
+
+**Depends on:** TD-12, TD-04, TD-06.
+
+---
+
+## TD-14: Video Worker Runtime and FFmpeg Invocation
+
+**Scope:** Backend
+
+**Capability:** Transversal — covers: Processamento automático do vídeo após upload (extração de duração e metadados); Geração automática de thumbnail a partir de um frame do vídeo
+
+**Context:** The diagram makes the worker its own container. It needs `ffprobe` and `ffmpeg`, DB access with the same TypeORM entities as the API, and S3 access. A 10 GB input must not be copied into memory, and preferably not onto disk. `fluent-ffmpeg`, the classic wrapper, was archived upstream in 2025 and is not a viable dependency for new code.
+
+**Options:**
+
+### Option A: Second entrypoint in `nestjs-project` (`src/worker/main.ts`, `NestFactory.createApplicationContext`), own Compose service with FFmpeg, `child_process.spawn` with presigned-GET input
+- Same codebase and entities. The image adds `ffmpeg`, with its version recorded in `library-refs.md`. `ffprobe -print_format json -show_format -show_streams <signed-url>` and `ffmpeg -ss <t> -i <signed-url> -frames:v 1 …` read through HTTP Range. The only temporary file is the thumbnail, removed in `finally`. A timeout kills the child process.
+- **Pros:** No duplicated entities. The worker is isolated from the API (crash, CPU). Disk use is O(thumbnail). Arguments are an array with no shell, so there is no injection.
+- **Cons:** One image serves two roles (or two build targets). The HTTP input depends on storage Range support, which TD-01 smoke-tests.
+
+### Option B: Separate subproject (`video-worker/`) with its own package and image
+- **Pros:** Independent deploy and dependencies.
+- **Cons:** Entities, config and the status enum are duplicated, and a third test/lint/tsc pipeline is needed.
+
+### Option C: Processor inside the API process
+- **Pros:** The fewest moving parts.
+- **Cons:** Contradicts the diagram. FFmpeg CPU and memory compete with HTTP traffic.
+
+**Recommendation:** Option A. It gives the worker its own service while sharing the TypeORM model and conventions. Range reads keep the 10 GB file off the worker's disk and memory. **What would change this:** if the storage server fails the Range smoke test, or FFmpeg needs many random seeks on files whose `moov` atom is at the end, download the original to a size-capped temporary volume instead. That trades disk for robustness.
+
+**Decision:** A (Second Nest entrypoint, own Compose service with FFmpeg, spawn with presigned-GET input)
+
+**Depends on:** TD-12, TD-02, TD-03.
+
+---
+
+## TD-15: Processing Retry and Failure Policy
+
+**Scope:** Backend
+
+**Capability:** Transversal — covers: Processamento automático do vídeo após upload (extração de duração e metadados); Geração automática de thumbnail a partir de um frame do vídeo
+
+**Context:** The worker must tell transient errors from terminal ones and decide when to write `failed` (TD-06). This policy is shared by the queue options (`retryLimit`/`attempts`), the worker code and the error shown to the owner. It also defines which inputs are accepted: what counts as "mídia ilegível".
+
+**Options:**
+
+### Option A: Classified errors — terminal on unreadable media, 3 retries with exponential backoff on transient errors
+- Terminal: `ffprobe` exits non-zero on an object that exists, there is no video stream, or the duration is ≤ 0. The worker writes `failed` with `processing_error.code = MEDIA_UNREADABLE` on the first attempt and does not retry. Transient errors (storage or DB timeout, killed process, job expiry) retry up to 3 times with backoff. After the last attempt the worker writes `failed` with `PROCESSING_FAILED`. A thumbnail failure on a probe-valid file is terminal, because the input is the same.
+- **Pros:** Does not burn retries on a corrupt file, and gives the owner a stable, specific error.
+- **Cons:** Needs an error-classification function, which is cheap and unit-testable.
+
+### Option B: Uniform retry (N attempts for every error), then `failed`
+- **Pros:** The simplest.
+- **Cons:** A corrupt 10 GB file is probed N times, and the owner waits through all the backoff before seeing the error.
+
+**Recommendation:** Option A. Unreadable media is deterministic, so retrying it wastes time, while storage and DB hiccups are not deterministic. **What would change this:** if the queue chosen in TD-12 cannot mark a job as non-retryable from inside the handler, use Option B with a low N.
+
+**Decision:** A (Classified errors — terminal on unreadable media, 3 retries with exponential backoff on transient errors)
+
+**Depends on:** TD-12, TD-14, TD-06.
 
 ---
 
@@ -362,12 +498,18 @@ _Sibling slice:_ `video-processing` (queue, worker, processing and thumbnail) de
 | TD-07 | Backend | Short unique public identifier | A — 11-char base64url + UNIQUE + retry | A |
 | TD-08 | Cross-layer | Streaming and download delivery | A — API authorizes, `302` to presigned GET | A |
 | TD-09 | Backend | Read access policy in Phase 03 | A — owner-only, `404` for others | A |
-| TD-10 | Backend | S3 client library | A — AWS SDK v3 (`@aws-sdk/client-s3` + `s3-request-presigner`) | _[pending]_ |
-| TD-11 | Backend | Upload-session sweeper scheduler | A — `@nestjs/schedule@^6` in the API process | _[pending]_ |
+| TD-10 | Backend | S3 client library | A — AWS SDK v3 (`@aws-sdk/client-s3` + `s3-request-presigner`) | A |
+| TD-11 | Backend | Upload-session sweeper scheduler | A — `@nestjs/schedule@^6` in the API process | A |
+| TD-12 | Backend | Background job queue | C — pg-boss on existing PostgreSQL | C |
+| TD-13 | Backend | Completion → enqueue consistency and idempotency | A — transactional enqueue (if TD-12 = C) | A |
+| TD-14 | Backend | Worker runtime and FFmpeg invocation | A — second Nest entrypoint, own service, spawn + Range input | A |
+| TD-15 | Backend | Processing retry and failure policy | A — terminal on unreadable media, 3 retries on transient errors | A |
 
-## Research Notes — byte path and upload-side partial failures
+## Research Notes
 
-**Byte path:** client → `POST /videos` (API: draft row `uploading` + `CreateMultipartUpload`) → client requests part URLs → client `PUT`s parts **directly** to storage via the public endpoint → `POST /videos/:id/upload/complete` (API: ownership → `ListParts` validation → `CompleteMultipartUpload` → `HeadObject`; enqueue semantics in `video-processing/TD-02`). Playback and download: client → API (authorization + state) → `302` → storage (`206`/`416`/`200`).
+### Byte path and upload-side partial failures
+
+**Byte path:** client → `POST /videos` (API: draft row `uploading` + `CreateMultipartUpload`) → client requests part URLs → client `PUT`s parts **directly** to storage via the public endpoint → `POST /videos/:id/upload/complete` (API: ownership → `ListParts` validation → `CompleteMultipartUpload` → `HeadObject`; enqueue semantics in TD-13). Playback and download: client → API (authorization + state) → `302` → storage (`206`/`416`/`200`).
 
 | Interruption point | DB | Storage | Recovery |
 |---|---|---|---|
@@ -385,3 +527,21 @@ _Sibling slice:_ `video-processing` (queue, worker, processing and thumbnail) de
 - HTTP Range requests: https://www.rfc-editor.org/rfc/rfc9110.html#name-range-requests
 - npm registry (2026-11-27): `@aws-sdk/client-s3@3.1179.0`, `@aws-sdk/s3-request-presigner@3.1179.0`
 - npm registry (2026-11-28, TD-10/TD-11): `@aws-sdk/client-s3@3.1179.0` (CJS `dist-cjs` + ESM, Node ≥20), `minio@8.0.7` (Node ≥16), `@nestjs/schedule@12.0.4` (`type: module`, Node ≥20.19) and `@nestjs/schedule@6.1.3` (CJS, peer `@nestjs/core ^10 || ^11`), `pg-boss@12.40.0` (`type: module`, Node ≥22.12). Context7 MCP was still not connected; the AWS SDK v3 default-checksum behavior against MinIO must be confirmed via Context7 in `/plan-resolve` and in the SI-03.1 smoke test.
+
+### Job path and processing-side partial failures
+
+**Job path:** `complete` transaction (`queued` + job insert) → worker claims the job → conditional `processing` → `ffprobe`/`ffmpeg` over an internally presigned GET → put thumbnail → transaction (`ready` + duration/metadata/`thumbnail_key`) → job complete.
+
+| Interruption point | DB | Storage | Queue | Recovery |
+|---|---|---|---|---|
+| Storage completed, API crashed before reply | `uploading` | full object, multipart gone | — | Repeated `complete`: `NoSuchUpload` + `HeadObject` OK → proceed to enqueue |
+| DB committed, queue down | TD-12=C: impossible (same tx). A/B: `queued` without a job | full object | missing | TD-13 B (relay) or C (sweeper) |
+| Worker crashed mid-processing | `processing` | original (+ thumbnail possibly written) | job expired/stalled → retried | Conditional update accepts `processing`; deterministic thumbnail key |
+| Job delivered twice after success | `ready` | thumbnail present | duplicate job | Worker sees `ready` → ack, no effects |
+| Corrupt media | `failed` (`MEDIA_UNREADABLE`) | original kept | job completed (no retry) | Owner sees the error; Phase 04 deletion handles cleanup |
+
+**Sources consulted (Context7 MCP is not connected in this session; versions must be re-confirmed through Context7 in `/plan-resolve`):**
+- NestJS queues: https://docs.nestjs.com/techniques/queues
+- BullMQ job IDs and stalled jobs: https://docs.bullmq.io/guide/jobs/job-ids · https://docs.bullmq.io/guide/workers/stalled-jobs
+- pg-boss jobs API (`db`, `singletonKey`, `retryLimit`, `retryBackoff`, `expireInSeconds`, `heartbeatSeconds`): https://pgboss.io/api/jobs.html
+- npm registry (2026-11-27): `pg-boss@12.40.0` (ESM, Node ≥22.12), `bullmq@6.7.10`, `@nestjs/bullmq@12.0.2` (ESM) / `11.0.5` (peer `bullmq ^6`)
