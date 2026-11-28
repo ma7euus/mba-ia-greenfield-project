@@ -3,7 +3,7 @@ kind: phase
 name: phase-03-phase-03-videos
 sources_mtime:
   docs/project-plan.md: "2026-11-18T22:50:38-03:00"
-  docs/decisions/technical-decisions-phase-03-videos.md: "2026-11-28T18:46:28-03:00"
+  docs/decisions/technical-decisions-phase-03-videos.md: "2026-11-28T19:23:52-03:00"
   docs/phases/phase-01-configuracao-base/context.md: "2026-11-18T23:09:02-03:00"
   docs/phases/phase-02-auth/context.md: "2026-11-18T23:09:02-03:00"
   docs/phases/phase-02-auth-frontend/context.md: "2026-11-18T23:09:02-03:00"
@@ -51,15 +51,17 @@ sources_mtime:
 
 | Ref | Source | Scope | Topic | Status | Decision | Libraries |
 |-----|--------|-------|-------|--------|----------|-----------|
-| phase-03-videos/TD-01 | phase | Backend | S3-compatible Object Storage Server for Compose | decided | A (MinIO community build, pinned by digest) | — |
-| phase-03-videos/TD-02 | phase | Backend | Bucket Layout, Object Keys and Credentials | decided | A (single private bucket, UUID-derived keys, one app credential) | — |
-| phase-03-videos/TD-03 | phase | Cross-layer | Reaching Signed URLs from Outside the Compose Network | decided | A (two S3 clients: internal endpoint + public signing endpoint) | — |
-| phase-03-videos/TD-04 | phase | Cross-layer | Resumable Upload Protocol for Files up to 10 GB | decided | A (S3 multipart upload, per-part presigned URLs) | — |
-| phase-03-videos/TD-05 | phase | Backend | Upload Limits, Part Size and Session Lifecycle | decided | A (10 GiB, 64 MiB parts, 1 h part URLs, 24 h session, app sweeper) | — |
-| phase-03-videos/TD-06 | phase | Backend | Video Lifecycle State Model | decided | A (two columns: `status` + `processing_status`) | — |
-| phase-03-videos/TD-07 | phase | Backend | Short, Unique Public Video Identifier | decided | A (11-char random base64url, UNIQUE, retry on 23505) | — |
-| phase-03-videos/TD-08 | phase | Cross-layer | Streaming and Download Delivery | decided | A (API authorizes, then 302 to short-lived presigned GET) | — |
-| phase-03-videos/TD-09 | phase | Backend | Read Access Policy for Videos in Phase 03 | decided | A (owner-only reads in Phase 03; others and anonymous get 404) | — |
+| phase-03-videos/TD-01 | phase | Backend | S3-compatible Object Storage Server for Compose | decided | A (MinIO via a maintained community build, pinned by digest) | — |
+| phase-03-videos/TD-02 | phase | Backend | Bucket Layout, Object Keys and Credentials | decided | A (Single private bucket, keys derived from the video UUID, one app credential) | — |
+| phase-03-videos/TD-03 | phase | Cross-layer | Reaching Signed URLs from Outside the Compose Network | decided | A (Two S3 clients: internal endpoint for server operations, public endpoint for signing) | — |
+| phase-03-videos/TD-04 | phase | Cross-layer | Resumable Upload Protocol for Files up to 10 GB | decided | A (S3 multipart upload with per-part presigned URLs) | — |
+| phase-03-videos/TD-05 | phase | Backend | Upload Limits, Part Size and Session Lifecycle | decided | A (10 GiB, fixed 64 MiB parts, 1 h part URLs, 24 h session, app-level sweeper) | — |
+| phase-03-videos/TD-06 | phase | Backend | Video Lifecycle State Model | decided | A (Two independent columns: `status` + `processing_status`) | — |
+| phase-03-videos/TD-07 | phase | Backend | Short, Unique Public Video Identifier | decided | A (11-character random base64url, `UNIQUE` column, retry on `23505`) | — |
+| phase-03-videos/TD-08 | phase | Cross-layer | Streaming and Download Delivery | decided | A (API authorizes, then `302` to a short-lived presigned GET) | — |
+| phase-03-videos/TD-09 | phase | Backend | Read Access Policy for Videos in Phase 03 | decided | A (Owner-only for every read in Phase 03; non-owners and anonymous get `404`) | — |
+| phase-03-videos/TD-10 | phase | Backend | S3 Client Library for the Storage Integration | pending | — | — |
+| phase-03-videos/TD-11 | phase | Backend | Scheduler and Host Process for the Upload-Session Sweeper | pending | — | — |
 
 _Source files:_
 
@@ -69,15 +71,15 @@ _Source files:_
 
 | Capability (from project-plan.md) | Covered by |
 |-----------------------------------|------------|
-| Serviço de armazenamento de arquivos (vídeos e thumbnails) | phase-03-videos/TD-01, phase-03-videos/TD-02 |
+| Serviço de armazenamento de arquivos (vídeos e thumbnails) | phase-03-videos/TD-01, phase-03-videos/TD-02, phase-03-videos/TD-10 |
 | Serviço de processamento em segundo plano (filas) | — _(outside this slice — owned by sibling slice `video-processing`)_ |
-| Upload de vídeos com suporte a arquivos de até 10GB sem impacto na performance | phase-03-videos/TD-03, phase-03-videos/TD-04, phase-03-videos/TD-05 |
-| Pré-cadastro automático do vídeo como rascunho ao iniciar o upload | phase-03-videos/TD-05, phase-03-videos/TD-06 |
+| Upload de vídeos com suporte a arquivos de até 10GB sem impacto na performance | phase-03-videos/TD-03, phase-03-videos/TD-04, phase-03-videos/TD-05, phase-03-videos/TD-10, phase-03-videos/TD-11 |
+| Pré-cadastro automático do vídeo como rascunho ao iniciar o upload | phase-03-videos/TD-05, phase-03-videos/TD-06, phase-03-videos/TD-11 |
 | Processamento automático do vídeo após upload (extração de duração e metadados) | — _(outside this slice — owned by sibling slice `video-processing`)_ |
 | Geração automática de thumbnail a partir de um frame do vídeo | — _(outside this slice — owned by sibling slice `video-processing`)_ |
 | URL única por vídeo, sem conflito com outros vídeos | phase-03-videos/TD-07, phase-03-videos/TD-09 |
-| Reprodução via streaming (sem necessidade de download completo) | phase-03-videos/TD-03, phase-03-videos/TD-08, phase-03-videos/TD-09 |
-| Download do vídeo pelo usuário | phase-03-videos/TD-03, phase-03-videos/TD-08, phase-03-videos/TD-09 |
+| Reprodução via streaming (sem necessidade de download completo) | phase-03-videos/TD-03, phase-03-videos/TD-08, phase-03-videos/TD-09, phase-03-videos/TD-10 |
+| Download do vídeo pelo usuário | phase-03-videos/TD-03, phase-03-videos/TD-08, phase-03-videos/TD-09, phase-03-videos/TD-10 |
 
 ## Decisions Detail
 
