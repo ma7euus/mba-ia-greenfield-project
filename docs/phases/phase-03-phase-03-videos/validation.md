@@ -4,8 +4,8 @@ name: phase-03-phase-03-videos
 status: dirty
 issue_count: 4
 sources_mtime:
-  docs/phases/phase-03-phase-03-videos/context.md: "2026-11-28T19:04:05-03:00"
-  docs/decisions/technical-decisions-phase-03-videos.md: "2026-11-28T18:46:28-03:00"
+  docs/phases/phase-03-phase-03-videos/context.md: "2026-11-28T19:27:08-03:00"
+  docs/decisions/technical-decisions-phase-03-videos.md: "2026-11-28T19:23:52-03:00"
   docs/project-plan.md: "2026-11-18T22:50:38-03:00"
   docs/decisions/technical-decisions-video-processing.md: "2026-11-28T18:45:02-03:00"
 issues:
@@ -13,14 +13,22 @@ issues:
     status: open
     summary: "Draft pre-registration: required fields and owner anchor (user vs channel) unset"
   - id: MD-1
-    status: open
+    status: resolved
     summary: "No TD records the S3 client library (all TDs have Libraries: —)"
+    resolved_by: phase-03-videos/TD-10
   - id: MD-2
-    status: open
+    status: resolved
     summary: "TD-05 app-level sweeper has no decided scheduler mechanism"
+    resolved_by: phase-03-videos/TD-11
   - id: DG-1
     status: open
     summary: "Upload complete → queued/enqueue spans both slices; owner and ordering undefined"
+  - id: OQ-1
+    status: open
+    summary: "TD-10 pending — S3 client library for the storage integration"
+  - id: OQ-2
+    status: open
+    summary: "TD-11 pending — scheduler and host process for the upload-session sweeper"
 advisories: []
 ---
 
@@ -38,8 +46,7 @@ _None._
 
 ### Missing Decisions
 
-- **MD-1** — Capability "Serviço de armazenamento de arquivos (vídeos e thumbnails)" (and TD-03/TD-04/TD-08, which rely on presigned URLs and two S3 clients) requires an S3 client library, but every TD in `## Decisions Index` has `Libraries: —`. Without a recorded library, `/plan-resolve` cannot build `library-refs.md` for the storage integration. Explicit choice: record the client library (e.g., `@aws-sdk/client-s3` + `@aws-sdk/s3-request-presigner`, or an alternative) in the `**Libraries:**` line of `phase-03-videos/TD-03` (or a new TD via `/research phase-03-videos`).
-- **MD-2** — `phase-03-videos/TD-05` decides an "app-level sweeper" that aborts `uploading` sessions older than 24 h, but no TD decides what runs it periodically (e.g., `@nestjs/schedule` cron in the API process, a pg-boss scheduled job, or a sweep inside the worker). The choice adds a library and decides which process owns the job. Explicit choice: decide the sweeper's scheduler and host process (append a revision to `phase-03-videos/TD-05`, or add a TD via `/research phase-03-videos`).
+_None._
 
 ### Dependency Gaps
 
@@ -51,7 +58,8 @@ _None._
 
 ### Unresolved Open Questions
 
-_None._
+- **OQ-1** — TD-10 pending — S3 Client Library for the Storage Integration (recommendation: A, AWS SDK v3 `@aws-sdk/client-s3` + `@aws-sdk/s3-request-presigner`). Resolution: fill the **Decision:** field of TD-10 in `docs/decisions/technical-decisions-phase-03-videos.md` (via `/plan-resolve phase-03-videos`), then re-run `/plan-validate phase-03-videos`.
+- **OQ-2** — TD-11 pending — Scheduler and Host Process for the Upload-Session Sweeper (recommendation: A, `@nestjs/schedule@^6` in the API process). Resolution: fill the **Decision:** field of TD-11 in `docs/decisions/technical-decisions-phase-03-videos.md` (via `/plan-resolve phase-03-videos`), then re-run `/plan-validate phase-03-videos`.
 
 ### UI Coverage Gaps
 
@@ -67,4 +75,5 @@ _None._
 
 ## Resolved Issues
 
-_No issues resolved yet._
+- **MD-1** _(resolved_by phase-03-videos/TD-10)_ — No TD records the S3 client library (all TDs have Libraries: —). TD-10 now exists via `/research`; its pending decision is tracked as OQ-1.
+- **MD-2** _(resolved_by phase-03-videos/TD-11)_ — TD-05 app-level sweeper has no decided scheduler mechanism. TD-11 now exists via `/research`; its pending decision is tracked as OQ-2.
