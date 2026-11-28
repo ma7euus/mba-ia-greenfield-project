@@ -1,0 +1,14 @@
+[mcp_servers.postgres]
+command = "docker"
+args = [
+  "compose", "-f", "nestjs-project/compose.yaml", "exec", "-T", "nestjs-api",
+  "sh", "-ec", '''
+PGPASSWORD=$(node --env-file=.env -p 'process.env.DB_PASSWORD')
+export PGPASSWORD
+exec npx --yes @modelcontextprotocol/server-postgres@0.6.2 postgresql://streamtube@db:5432/streamtube
+''',
+]
+startup_timeout_sec = 60
+
+[mcp_servers.context7]
+url = "https://mcp.context7.com/mcp/oauth"
