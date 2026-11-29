@@ -138,7 +138,7 @@ Entregar o upload de vídeos de até 10GB sem travar o sistema (com pré-cadastr
 ### SI-03.5 — Endpoint POST /videos (rascunho e sessão de upload)
 
 **Route:** POST /videos
-**Test Specs:** _pending /plan-test-specs_
+**Test Specs:** see `nestjs-project/specs/videos-start-upload.plan.md`
 **Authorization:** Authenticated — canal derivado do JWT (per `### Authorization Matrix`)
 
 **Description:** Ao iniciar o upload, cria o rascunho no canal do dono e a sessão multipart antes do primeiro byte.
@@ -175,7 +175,7 @@ Entregar o upload de vídeos de até 10GB sem travar o sistema (com pré-cadastr
 ### SI-03.6 — Endpoints de partes e retomada do upload
 
 **Route:** POST /videos/:publicId/upload/parts, GET /videos/:publicId/upload/parts
-**Test Specs:** _pending /plan-test-specs_
+**Test Specs:** see `nestjs-project/specs/videos-upload-parts.plan.md`
 **Authorization:** Owner — outro canal recebe 404 (per `### Authorization Matrix`)
 
 **Description:** Emite URLs pré-assinadas por parte e lista as partes já confirmadas, permitindo retomar após queda reenviando só o que falta.
@@ -238,7 +238,7 @@ Entregar o upload de vídeos de até 10GB sem travar o sistema (com pré-cadastr
 ### SI-03.8 — Endpoint de conclusão do upload com enqueue transacional
 
 **Route:** POST /videos/:publicId/upload/complete
-**Test Specs:** _pending /plan-test-specs_
+**Test Specs:** see `nestjs-project/specs/videos-upload-complete.plan.md`
 **Authorization:** Owner — outro canal recebe 404 (per `### Authorization Matrix`)
 
 **Description:** Fecha o multipart, valida tamanhos e publica `video.process` na mesma transação que grava `queued`, de forma idempotente.
@@ -334,7 +334,7 @@ Entregar o upload de vídeos de até 10GB sem travar o sistema (com pré-cadastr
 ### SI-03.11 — Endpoints de consulta, streaming, download e thumbnail
 
 **Route:** GET /videos/:publicId, GET /videos/:publicId/stream, GET /videos/:publicId/download, GET /videos/:publicId/thumbnail
-**Test Specs:** _pending /plan-test-specs_
+**Test Specs:** see `nestjs-project/specs/videos-read.plan.md`
 **Authorization:** Owner — outro canal recebe 404 (per `### Authorization Matrix`)
 
 **Description:** Expõe ao dono o estado do vídeo e entrega bytes por redirecionamento a URLs pré-assinadas, com o storage atendendo `Range`.
