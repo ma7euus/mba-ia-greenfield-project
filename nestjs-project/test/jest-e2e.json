@@ -16,5 +16,6 @@
   "setupFiles": ["dotenv/config"],
   "transformIgnorePatterns": [
     "/node_modules/(?!(pg-boss|serialize-error|non-error)/)"
-  ]
+  ],
+  "maxWorkers": 1
 }

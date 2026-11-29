@@ -141,14 +141,27 @@
 
 ## Final verification
 
-- `npx jest --runInBand`: 39/39 suites, 247/247 tests passing.
-- `npm run test:e2e -- --runInBand`: 7/7 suites, 74/74 tests passing.
+Scripts plain, sem flags, como o enunciado cita:
+
+- `npm test`: 39/39 suites, 247/247 tests passing.
+- `npm run test:e2e`: 7/7 suites, 74/74 tests passing.
 - `npx tsc --noEmit`: exit 0.
-- `npm run lint`: exit 0, no auto-fix changes.
+- `npm run lint`: exit 0, sem mudanças de auto-fix.
 - `npm run build`: exit 0 (emits `dist/main.js` and `dist/worker/main.js`).
+- `git diff --check`: limpo.
+- `docker compose up -d --build`:
+  - `db`, `mailpit` e `minio` sobem `healthy`, e `minio-init` termina `Exited (0)`.
+  - `nestjs-api` responde na porta `3000` e `video-worker` fica `Up` com `Video worker ready`.
+  - `pg_isready` responde `accepting connections`, e `/minio/health/live` responde `200`.
+  - `pgboss.queue` tem `video.process | stately | 3`, e a tabela `videos` existe.
 
 ## Out-of-scope follow-ups
 
 - **Throttler global vale para as rotas de vídeo.** O `ThrottlerGuard` da Fase 02 é `APP_GUARD` com `{ ttl: 60000, limit: 10 }` por rota. Upload de vídeo e polling de estado esbarram em `429`. Decidir limites próprios para `VideosController` (`@Throttle`/`@SkipThrottle`).
-- **`test:e2e` não roda em série.** O script `npm run test:e2e` é `jest --config ./test/jest-e2e.json`, sem `--runInBand`, embora o `nestjs-project/CLAUDE.md` diga que ele "already configured". Rodando como está, as suítes executam em paralelo no banco compartilhado e falham com violações de unique e FK (23/74 testes). O problema é anterior à Fase 03: `test/auth.e2e-spec.ts` também falha assim. Corrigir o script (`--runInBand`) ou o texto do `CLAUDE.md`.
+
+## Resolved during closing
+
+- **Jest não serializava (SI-03.12).** `npm test` (`jest`) e `npm run test:e2e` (`jest --config ./test/jest-e2e.json`) rodavam em paralelo contra o banco compartilhado. O `nestjs-project/CLAUDE.md` dizia que o e2e já vinha configurado. Rodado como estava, o e2e falhava 23/74 testes com violações de unique/FK, inclusive `test/auth.e2e-spec.ts`, da Fase 02.
+  - **Correção:** `"maxWorkers": 1` no `jest` do `package.json` e no `test/jest-e2e.json`.
+  - **Documentação:** a seção "Test execution" e a "Jest Configuration" do `nestjs-project/CLAUDE.md` foram corrigidas, citando esta SI.
 
