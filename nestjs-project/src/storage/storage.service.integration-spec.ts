@@ -49,7 +49,10 @@ describe('StorageService (integration)', () => {
   });
 
   async function uploadPartViaUrl(url: string, body: Buffer): Promise<void> {
-    const response = await fetch(url, { method: 'PUT', body });
+    const response = await fetch(url, {
+      method: 'PUT',
+      body: new Uint8Array(body),
+    });
     expect(response.status).toBe(200);
     expect(response.headers.get('etag')).toBeTruthy();
   }

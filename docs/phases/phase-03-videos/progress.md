@@ -1,7 +1,7 @@
 # phase-03-videos — Progress
 
 **Status:** in_progress
-**SIs:** 2/12 completed
+**SIs:** 3/12 completed
 
 ### SI-03.1 — Infra: object storage no Compose e config S3
 - **Status:** completed
@@ -22,9 +22,14 @@
   - Confirmado contra o MinIO: URL pré-assinada de `UploadPart` sem `x-amz-checksum*`, PUT simples aceito, `206` + `Content-Range` com 1.024 bytes, `416` fora do intervalo e `Content-Disposition: attachment` no download.
 
 ### SI-03.3 — Infra: fila pg-boss e adaptador transacional TypeORM
-- **Status:** pending
-- **Tests:** pending
-- **Observations:** none
+- **Status:** completed
+- **Tests:** 4 passing (`src/queue/typeorm-boss.adapter.integration-spec.ts`, `src/queue/queue.module.integration-spec.ts`); suíte unit + integração completa: 164 passing em 28 suítes
+- **Observations:**
+  - **pg-boss 12 (ESM-only):** o runtime CommonJS carrega o pacote via `require(esm)` do Node 25 sem ajuste. O Jest não carregava (`Unexpected token`); `package.json` (jest) e `test/jest-e2e.json` passaram a transpilar `pg-boss`, `serialize-error` e `non-error` para CommonJS com `ts-jest` + `tsconfig.jest-esm-deps.json`, via `transformIgnorePatterns`. Só afeta o Jest; a suíte completa continua verde.
+  - **Policy da fila:** na v12 o `singletonKey` só deduplica com uma policy de fila (na `standard` exige `singletonSeconds`). `video.process` foi criada com `policy: 'stately'` além de `retryLimit: 3` e `retryBackoff: true`, para que um segundo `send` com o mesmo `videoId` pendente retorne `null`.
+  - **Teste de compilação do módulo:** o plano previa `src/queue/queue.module.spec.ts` (unit), mas a factory do `QueueModule` conecta no PostgreSQL e roda `start()`; pela convenção do `nestjs-project/CLAUDE.md`, virou `queue.module.integration-spec.ts`.
+  - `QueueModule` foi registrado no `AppModule`, para o schema `pgboss` e a fila existirem ao subir a aplicação.
+  - **Correção fora do SI:** `npx tsc --noEmit` acusou o `Buffer` passado como body do `fetch` em `src/storage/storage.service.integration-spec.ts` (SI-03.2); trocado por `new Uint8Array(body)`, só tipagem, e o teste foi reexecutado verde.
 
 ### SI-03.4 — Criar entidade Video e migration CreateVideos
 - **Status:** pending
