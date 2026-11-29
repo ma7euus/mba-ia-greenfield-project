@@ -1,6 +1,7 @@
 import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import { QueryFailedError } from 'typeorm';
+import { DataSource, QueryFailedError } from 'typeorm';
+import { PG_BOSS } from '../queue/queue.constants';
 import { ChannelsService } from '../channels/channels.service';
 import { StorageService } from '../storage/storage.service';
 import { Video } from './entities/video.entity';
@@ -58,6 +59,8 @@ describe('VideosService', () => {
         { provide: getRepositoryToken(Video), useValue: videoRepository },
         { provide: ChannelsService, useValue: channelsService },
         { provide: StorageService, useValue: storageService },
+        { provide: DataSource, useValue: { transaction: jest.fn() } },
+        { provide: PG_BOSS, useValue: { send: jest.fn() } },
       ],
     }).compile();
     service = module.get(VideosService);

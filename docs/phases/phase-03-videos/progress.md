@@ -1,7 +1,7 @@
 # phase-03-videos — Progress
 
 **Status:** in_progress
-**SIs:** 6/12 completed
+**SIs:** 8/12 completed
 
 ### SI-03.1 — Infra: object storage no Compose e config S3
 - **Status:** completed
@@ -61,14 +61,25 @@
   - O DTO cobre lista não vazia, inteiros ≥ 1 e sem repetição (`400`); o teto depende do vídeo e fica no service, como na Validation Rules do plano.
 
 ### SI-03.7 — Implementar sweeper de sessões de upload abandonadas
-- **Status:** pending
-- **Tests:** pending
-- **Observations:** none
+- **Status:** completed
+- **Tests:** 6 passing (`src/videos/upload-session-sweeper.service.integration-spec.ts` + re-run de `src/videos/videos.module.spec.ts`)
+- **Observations:**
+  - **Período de carência para órfãos (não previsto no plano):** `POST /videos` cria o multipart antes de inserir a linha (TD-05), então um sweep entre os dois passos abortaria um upload recém-criado. `sweepOrphans` só aborta multipart sem linha iniciado há mais de `UPLOAD_SWEEPER.ORPHAN_GRACE_MS` (1 h); há teste para os dois lados da carência.
+  - `sweepOrphans(referenceTime)` recebe o instante de referência como parâmetro em vez de o teste mockar `Date.now`: o AWS SDK usa `Date.now` para corrigir o relógio das assinaturas, e adiantá-lo faria o MinIO rejeitar as requisições.
+  - Intervalo do `@Interval`: `UPLOAD_SWEEPER.INTERVAL_MS` = 10 min; lote de 100 linhas por execução sob `FOR UPDATE SKIP LOCKED`. O plano não fixava esses valores.
+  - Multipart já inexistente (`NoSuchUpload`) não é erro no sweep. O trigger loga e não relança, por ser tarefa de fundo (regra de `nestjs-services.md`).
+  - `ScheduleModule.forRoot()` está só no `AppModule`. O AC "o worker não executa o sweeper" depende do `WorkerModule` da SI-03.9, que não importa `ScheduleModule`; a verificação fica naquele SI.
+  - `STORAGE_KEYS.root` (`videos/`) foi adicionado ao helper de chaves para o sweep listar todos os vídeos.
 
 ### SI-03.8 — Endpoint de conclusão do upload com enqueue transacional
-- **Status:** pending
-- **Tests:** pending
-- **Observations:** none
+- **Status:** completed
+- **Tests:** 58 passing — 42 em `src/videos` (inclui o novo `upload-parts.validator.spec.ts` e `videos.service.integration-spec.ts` com 4 casos de `completeUpload`, além do re-run das suítes do módulo) + 16 E2E de vídeos (`test/videos-upload-complete.e2e-spec.ts` novo, com re-run de `videos-start-upload` e `videos-upload-parts`)
+- **Observations:**
+  - A transação de `completeUpload` trava a linha com `pessimistic_write` (`SELECT … FOR UPDATE`) escopada ao canal; grava `queued` + `upload_id = null` e chama `boss.send('video.process', { videoId }, { db: fromTypeOrm(queryRunner), singletonKey })` antes do commit. Falha no insert do job reverte tudo para `uploading` (teste de integração com `boss.send` rejeitando).
+  - Retry após o storage já ter concluído: `ListParts`/`CompleteMultipartUpload` respondendo `NoSuchUpload` cai na checagem de `HeadObject`; se o tamanho bate, segue para `queued`. A detecção de `NoSuchUpload` foi extraída para `src/storage/storage-errors.ts` e reaproveitada pelo sweeper (SI-03.7).
+  - Sessão vencida por prazo mas ainda não varrida também responde `409 UPLOAD_SESSION_EXPIRED` no `complete`, coerente com as rotas de partes.
+  - `VideosModule` passou a importar `QueueModule`; os testes que montam o módulo (`videos.module.spec`, `videos.service.integration-spec`, sweeper) agora carregam `databaseConfig`, e o unit spec do service mocka `DataSource` e `PG_BOSS`.
+  - Os ACs #3 (rollback na falha do job) e #4 (`NoSuchUpload` com objeto presente) ficam no teste de integração, como a spec E2E já indicava.
 
 ### SI-03.9 — Infra: serviço do worker de vídeo no Compose
 - **Status:** pending

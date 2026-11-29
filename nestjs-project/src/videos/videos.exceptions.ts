@@ -31,3 +31,14 @@ export class InvalidPartNumberException extends DomainException {
     );
   }
 }
+
+/**
+ * Parts received do not add up to the declared upload: a part is missing, a
+ * non-final part differs from `part_size`, the total differs from `size_bytes`
+ * or exceeds 10 GiB (phase-03-videos/TD-05).
+ */
+export class UploadIncompleteException extends DomainException {
+  constructor(reason: string) {
+    super('UPLOAD_INCOMPLETE', 422, `Upload is incomplete: ${reason}`);
+  }
+}

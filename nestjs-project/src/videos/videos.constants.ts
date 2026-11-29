@@ -33,3 +33,14 @@ export const UPLOAD_LIMITS = {
 
 /** Length of the public URL identifier (phase-03-videos/TD-07). */
 export const PUBLIC_ID_LENGTH = 11;
+
+/** Upload-session sweeper cadence and safety margins (phase-03-videos/TD-05, TD-11). */
+export const UPLOAD_SWEEPER = {
+  INTERVAL_MS: 10 * 60 * 1000,
+  BATCH_SIZE: 100,
+  /**
+   * POST /videos creates the multipart before inserting the row, so a multipart
+   * without a row is only treated as orphan once it is older than this.
+   */
+  ORPHAN_GRACE_MS: 60 * 60 * 1000,
+} as const;

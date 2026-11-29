@@ -21,6 +21,7 @@ import { RequestPartUrlsDto } from './dto/request-part-urls.dto';
 import { StartUploadDto } from './dto/start-upload.dto';
 import { VideosService } from './videos.service';
 import type {
+  CompleteUploadResponse,
   PartUrlsResponse,
   StartUploadResponse,
   UploadedPartsResponse,
@@ -126,5 +127,47 @@ export class VideosController {
     @Param('publicId') publicId: string,
   ): Promise<UploadedPartsResponse> {
     return this.videosService.listUploadedParts(user.sub, publicId);
+  }
+
+  @Post(':publicId/upload/complete')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Complete the upload',
+    description:
+      'Closes the multipart, validates the received bytes and queues video processing. Idempotent: a repeated call returns the current state.',
+  })
+  @ApiResponse({
+    status: 200,
+    description: 'Upload completed (queued) or current state on repetition',
+    schema: {
+      properties: {
+        publicId: { type: 'string' },
+        processingStatus: {
+          type: 'string',
+          enum: ['queued', 'processing', 'ready', 'failed'],
+        },
+      },
+    },
+  })
+  @ApiResponse({
+    status: 404,
+    description: 'Video not found (VIDEO_NOT_FOUND)',
+    schema: { $ref: getSchemaPath(ApiErrorEnvelope) },
+  })
+  @ApiResponse({
+    status: 409,
+    description: 'Upload session expired (UPLOAD_SESSION_EXPIRED)',
+    schema: { $ref: getSchemaPath(ApiErrorEnvelope) },
+  })
+  @ApiResponse({
+    status: 422,
+    description: 'Parts missing or sizes do not match (UPLOAD_INCOMPLETE)',
+    schema: { $ref: getSchemaPath(ApiErrorEnvelope) },
+  })
+  async completeUpload(
+    @CurrentUser() user: JwtPayload,
+    @Param('publicId') publicId: string,
+  ): Promise<CompleteUploadResponse> {
+    return this.videosService.completeUpload(user.sub, publicId);
   }
 }

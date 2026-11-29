@@ -25,3 +25,9 @@ export interface UploadedPartsResponse {
   uploadExpiresAt: string;
   parts: { partNumber: number; size: number; etag: string }[];
 }
+
+/** Response of POST /videos/:publicId/upload/complete. */
+export interface CompleteUploadResponse {
+  publicId: string;
+  processingStatus: VideoProcessingStatus;
+}

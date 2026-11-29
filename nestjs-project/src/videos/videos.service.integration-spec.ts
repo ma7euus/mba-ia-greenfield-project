@@ -1,11 +1,14 @@
 import { ConfigModule } from '@nestjs/config';
 import { Test, TestingModule } from '@nestjs/testing';
 import { TypeOrmModule } from '@nestjs/typeorm';
+import { PgBoss } from 'pg-boss';
 import { DataSource, Repository } from 'typeorm';
 import { RefreshToken } from '../auth/entities/refresh-token.entity';
 import { VerificationToken } from '../auth/entities/verification-token.entity';
 import { Channel } from '../channels/entities/channel.entity';
+import databaseConfig from '../config/database.config';
 import storageConfig from '../config/storage.config';
+import { PG_BOSS, QUEUE_NAMES } from '../queue/queue.constants';
 import { StorageService } from '../storage/storage.service';
 import {
   cleanAllTables,
@@ -33,7 +36,10 @@ describe('VideosService (integration)', () => {
     process.env.S3_PUBLIC_ENDPOINT = process.env.S3_INTERNAL_ENDPOINT;
     module = await Test.createTestingModule({
       imports: [
-        ConfigModule.forRoot({ isGlobal: true, load: [storageConfig] }),
+        ConfigModule.forRoot({
+          isGlobal: true,
+          load: [databaseConfig, storageConfig],
+        }),
         TypeOrmModule.forRoot(
           createTestDataSource(ALL_ENTITIES, { synchronize: false }).options,
         ),
@@ -159,6 +165,108 @@ describe('VideosService (integration)', () => {
         [1, 64 * MIB],
         [2, MIB],
       ]);
+    }, 60000);
+  });
+
+  describe('completeUpload', () => {
+    const MIB = 1024 * 1024;
+    let boss: PgBoss;
+
+    beforeAll(() => {
+      boss = module.get<PgBoss>(PG_BOSS);
+    });
+
+    beforeEach(async () => {
+      await boss.deleteAllJobs(QUEUE_NAMES.VIDEO_PROCESS);
+    });
+
+    async function uploadedSession(): Promise<Video> {
+      const session = await service.startUpload(ownerId, {
+        fileName: 'aula.mp4',
+        sizeBytes: 64 * MIB + MIB,
+        contentType: 'video/mp4',
+      });
+      const { parts } = await service.requestPartUrls(
+        ownerId,
+        session.publicId,
+        { partNumbers: [1, 2] },
+      );
+      for (const [index, size] of [64 * MIB, MIB].entries()) {
+        const response = await fetch(parts[index].url, {
+          method: 'PUT',
+          body: new Uint8Array(Buffer.alloc(size, 0x61)),
+        });
+        expect(response.status).toBe(200);
+      }
+      return videoRepository.findOneByOrFail({ id: session.id });
+    }
+
+    const jobsFor = (videoId: string) =>
+      boss.findJobs(QUEUE_NAMES.VIDEO_PROCESS, { key: videoId });
+
+    it('should mark the video queued and insert exactly one job with its id', async () => {
+      const video = await uploadedSession();
+
+      const result = await service.completeUpload(ownerId, video.public_id);
+
+      expect(result).toEqual({
+        publicId: video.public_id,
+        processingStatus: 'queued',
+      });
+      const row = await videoRepository.findOneByOrFail({ id: video.id });
+      expect(row.processing_status).toBe('queued');
+      expect(row.upload_id).toBeNull();
+      const jobs = await jobsFor(video.id);
+      expect(jobs).toHaveLength(1);
+      expect(jobs[0].data).toEqual({ videoId: video.id });
+      await expect(storage.headObject(video.original_key)).resolves.toBe(
+        65 * MIB,
+      );
+    }, 60000);
+
+    it('should not create a second job when completion is repeated', async () => {
+      const video = await uploadedSession();
+      await service.completeUpload(ownerId, video.public_id);
+
+      const repeated = await service.completeUpload(ownerId, video.public_id);
+
+      expect(repeated.processingStatus).toBe('queued');
+      await expect(jobsFor(video.id)).resolves.toHaveLength(1);
+    }, 60000);
+
+    it('should roll back to uploading when the job insert fails', async () => {
+      const video = await uploadedSession();
+      jest
+        .spyOn(boss, 'send')
+        .mockRejectedValueOnce(new Error('queue insert failed'));
+
+      await expect(
+        service.completeUpload(ownerId, video.public_id),
+      ).rejects.toThrow('queue insert failed');
+
+      const row = await videoRepository.findOneByOrFail({ id: video.id });
+      expect(row.processing_status).toBe('uploading');
+      expect(row.upload_id).toBe(video.upload_id);
+      await expect(jobsFor(video.id)).resolves.toHaveLength(0);
+      jest.restoreAllMocks();
+    }, 60000);
+
+    it('should reach queued when the storage already completed the object before a retried call', async () => {
+      const video = await uploadedSession();
+      const parts = await storage.listParts(
+        video.original_key,
+        video.upload_id!,
+      );
+      await storage.completeMultipartUpload(
+        video.original_key,
+        video.upload_id!,
+        parts,
+      );
+
+      const result = await service.completeUpload(ownerId, video.public_id);
+
+      expect(result.processingStatus).toBe('queued');
+      await expect(jobsFor(video.id)).resolves.toHaveLength(1);
     }, 60000);
   });
 });

@@ -1,15 +1,25 @@
 import { randomUUID } from 'crypto';
 import { parse } from 'path';
-import { Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { QueryFailedError, Repository } from 'typeorm';
+import { PgBoss } from 'pg-boss';
+import {
+  DataSource,
+  EntityManager,
+  QueryFailedError,
+  Repository,
+} from 'typeorm';
 import { ChannelsService } from '../channels/channels.service';
+import { PG_BOSS, QUEUE_NAMES } from '../queue/queue.constants';
+import { fromTypeOrm } from '../queue/typeorm-boss.adapter';
+import { isNoSuchUploadError } from '../storage/storage-errors';
 import { STORAGE_KEYS } from '../storage/storage-keys';
 import { StorageService } from '../storage/storage.service';
 import type { RequestPartUrlsDto } from './dto/request-part-urls.dto';
 import type { StartUploadDto } from './dto/start-upload.dto';
 import { Video } from './entities/video.entity';
 import { generatePublicId } from './public-id.util';
+import { assertPartsComplete } from './upload-parts.validator';
 import {
   UPLOAD_LIMITS,
   VIDEO_PROCESSING_STATUS,
@@ -17,11 +27,13 @@ import {
 } from './videos.constants';
 import {
   InvalidPartNumberException,
+  UploadIncompleteException,
   UploadSessionExpiredException,
   VideoNotFoundException,
   VideoNotUploadingException,
 } from './videos.exceptions';
 import type {
+  CompleteUploadResponse,
   PartUrlsResponse,
   StartUploadResponse,
   UploadedPartsResponse,
@@ -58,6 +70,8 @@ export class VideosService {
     private readonly videoRepository: Repository<Video>,
     private readonly channelsService: ChannelsService,
     private readonly storageService: StorageService,
+    private readonly dataSource: DataSource,
+    @Inject(PG_BOSS) private readonly boss: PgBoss,
   ) {}
 
   /**
@@ -166,6 +180,101 @@ export class VideosService {
       uploadExpiresAt: video.upload_expires_at.toISOString(),
       parts,
     };
+  }
+
+  /**
+   * Closes the multipart, checks the real size and publishes `video.process`
+   * in the same transaction that writes `queued` (phase-03-videos/TD-13,
+   * TD-12, TD-05). The row is locked `FOR UPDATE`, so concurrent completions
+   * and the sweeper serialize on it. Idempotent by state: a repeated call
+   * returns the current state and publishes nothing.
+   */
+  async completeUpload(
+    userId: string,
+    publicId: string,
+  ): Promise<CompleteUploadResponse> {
+    const channel = await this.channelsService.findByUserId(userId);
+    if (!channel) throw new VideoNotFoundException();
+
+    return this.dataSource.transaction(async (manager) => {
+      const video = await manager.findOne(Video, {
+        where: { public_id: publicId, channel_id: channel.id },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!video) throw new VideoNotFoundException();
+
+      if (video.processing_status !== VIDEO_PROCESSING_STATUS.UPLOADING) {
+        if (
+          video.processing_status === VIDEO_PROCESSING_STATUS.UPLOAD_EXPIRED
+        ) {
+          throw new UploadSessionExpiredException();
+        }
+        return {
+          publicId: video.public_id,
+          processingStatus: video.processing_status,
+        };
+      }
+      this.assertUploadSessionOpen(video);
+
+      await this.closeMultipart(video);
+      const storedSize = await this.storageService.headObject(
+        video.original_key,
+      );
+      if (storedSize !== video.size_bytes) {
+        throw new UploadIncompleteException(
+          `stored object has ${storedSize ?? 0} bytes, declared ${video.size_bytes}`,
+        );
+      }
+
+      await this.enqueueProcessing(manager, video);
+      return {
+        publicId: video.public_id,
+        processingStatus: VIDEO_PROCESSING_STATUS.QUEUED,
+      };
+    });
+  }
+
+  /**
+   * Validates the confirmed parts and completes the multipart. A missing
+   * multipart (`NoSuchUpload`) means the storage already completed it — e.g.
+   * the API crashed after CompleteMultipartUpload and the client retried — so
+   * the caller falls through to the HeadObject size check.
+   */
+  private async closeMultipart(video: Video): Promise<void> {
+    try {
+      const parts = await this.storageService.listParts(
+        video.original_key,
+        video.upload_id!,
+      );
+      assertPartsComplete(parts, {
+        partCount: video.part_count,
+        partSize: video.part_size,
+        sizeBytes: video.size_bytes,
+      });
+      await this.storageService.completeMultipartUpload(
+        video.original_key,
+        video.upload_id!,
+        parts,
+      );
+    } catch (error) {
+      if (!isNoSuchUploadError(error)) throw error;
+    }
+  }
+
+  private async enqueueProcessing(
+    manager: EntityManager,
+    video: Video,
+  ): Promise<void> {
+    await manager.update(
+      Video,
+      { id: video.id },
+      { processing_status: VIDEO_PROCESSING_STATUS.QUEUED, upload_id: null },
+    );
+    await this.boss.send(
+      QUEUE_NAMES.VIDEO_PROCESS,
+      { videoId: video.id },
+      { db: fromTypeOrm(manager.queryRunner!), singletonKey: video.id },
+    );
   }
 
   /**
