@@ -202,6 +202,9 @@ _Merged slices (2026-11-28):_ TD-12 to TD-15 (queue, completion-to-enqueue consi
 **Recommendation:** Option A. Separating publication from processing lets Phase 04 extend the model without changing the meaning of existing values. **What would change this:** if Phase 04 decides that publication is just a timestamp (`published_at`) rather than a state, Option A still holds, with `status` replaced by that column.
 
 **Decision:** A (Two independent columns — `status` + `processing_status`)
+**Libraries:** —
+**Revisions:**
+- 2026-11-28 — Draft pre-registration contract fixed: the start-upload request carries `fileName`, `sizeBytes` and `contentType`; the video row references the owner's channel (`channel_id`, the 1:1 channel from Phase 02), and the draft's default title is the file name without its extension, editable in Phase 04. Rationale: resolves AMB-1 (draft fields, default title and owner FK were unset).
 
 ---
 
@@ -350,6 +353,7 @@ _Merged slices (2026-11-28):_ TD-12 to TD-15 (queue, completion-to-enqueue consi
 **Libraries:** @nestjs/schedule
 **Revisions:**
 - 2026-11-28 — After merging the `video-processing` slice into this doc, its `TD-01` (queue) is now TD-12 and its `TD-03` (worker) is TD-14; references in this TD's options were updated. The slice wording in this TD's Context and Options is historical. Rationale: the Phase 03 deliverable is a single decisions document. With one slice, Option B no longer creates a cross-slice cycle; the decision stays A on its remaining grounds (sweeper independent of the queue's ESM packaging question, documented Nest primitive), to be reconfirmed in `/plan-resolve`.
+- 2026-11-28 — Decision A reaffirmed after the slice merge. Updated rationale: the sweeper stays independent of the queue (it keeps cleaning up expired sessions even when pg-boss is unavailable or its ESM packaging changes), uses the documented Nest primitive, and the per-row lock makes redundant runs on several API instances harmless. Rationale: resolves IC-3; the cross-slice-cycle argument in the Recommendation no longer applies.
 
 **Depends on:** TD-05.
 
@@ -383,6 +387,9 @@ _Merged slices (2026-11-28):_ TD-12 to TD-15 (queue, completion-to-enqueue consi
 **Recommendation:** Option C (pg-boss). The decisive operational consequence is the half-failure "DB committed, queue unavailable", which cannot happen because both live in one transaction. Postgres is already the system of record the worker must update. **What would change this:** if processing throughput or fan-out to several consumer types becomes a requirement, or the team prefers the NestJS-documented path, Option A (BullMQ) is preferable. That choice then requires a persistent Redis (AOF, `noeviction`) and TD-13 Option B or C. RabbitMQ only wins when consumers in other languages or cross-service routing appear.
 
 **Decision:** C (PostgreSQL-backed queue — `pg-boss`)
+**Libraries:** pg-boss
+**Revisions:**
+- 2026-11-28 — Library pinned to `pg-boss@^12` (current major, ESM-only, Node ≥ 22.12). Rationale: resolves IC-1; keeps the current major. Consequence for the plan: SI-03.1 must prove that the CommonJS build loads it (`require(esm)` on Node 25) and that Jest/ts-jest can import it, and the Context7 reference must confirm `send(..., { db })`, `singletonKey` and how a handler fails a job without retry (TD-15's condition).
 
 ---
 
@@ -453,6 +460,9 @@ The operation key is `videoId`. A repeated `CompleteMultipartUpload` returns `No
 **Recommendation:** Option A. It gives the worker its own service while sharing the TypeORM model and conventions. Range reads keep the 10 GB file off the worker's disk and memory. **What would change this:** if the storage server fails the Range smoke test, or FFmpeg needs many random seeks on files whose `moov` atom is at the end, download the original to a size-capped temporary volume instead. That trades disk for robustness.
 
 **Decision:** A (Second Nest entrypoint, own Compose service with FFmpeg, spawn with presigned-GET input)
+**Libraries:** ffmpeg
+**Revisions:**
+- 2026-11-28 — FFmpeg/ffprobe source fixed: the Debian 12 (bookworm) `ffmpeg` package installed with `apt-get` in the worker image built from `node:25.6.0-slim`, i.e. FFmpeg 5.1.x as shipped by the distro. Rationale: resolves IC-2; no extra third-party image, and the `ffprobe -print_format json -show_format -show_streams` and `ffmpeg -ss … -frames:v 1` options used here exist in 5.1.
 
 **Depends on:** TD-12, TD-02, TD-03.
 

@@ -3,10 +3,11 @@ kind: phase
 name: phase-03-videos
 sources_mtime:
   docs/project-plan.md: "2026-11-18T22:50:38-03:00"
-  docs/decisions/technical-decisions-phase-03-videos.md: "2026-11-28T20:53:20-03:00"
+  docs/decisions/technical-decisions-phase-03-videos.md: "2026-11-28T21:28:35-03:00"
   docs/phases/phase-01-configuracao-base/context.md: "2026-11-18T23:09:02-03:00"
   docs/phases/phase-02-auth/context.md: "2026-11-18T23:09:02-03:00"
   docs/phases/phase-02-auth-frontend/context.md: "2026-11-18T23:09:02-03:00"
+  docs/phases/phase-03-videos/library-refs.md: "2026-11-28T21:30:44-03:00"
   .claude/skills/testing-guide-nestjs-project/SKILL.md: "2026-11-18T22:50:38-03:00"
 ---
 
@@ -51,22 +52,25 @@ sources_mtime:
 
 | Ref | Source | Scope | Topic | Status | Decision | Libraries |
 |-----|--------|-------|-------|--------|----------|-----------|
-| phase-03-videos/TD-01 | phase | Backend | S3-compatible Object Storage Server for Compose | decided | A | — |
-| phase-03-videos/TD-02 | phase | Backend | Bucket Layout, Object Keys and Credentials | decided | A | — |
-| phase-03-videos/TD-03 | phase | Cross-layer | Reaching Signed URLs from Outside the Compose Network | decided | A | — |
-| phase-03-videos/TD-04 | phase | Cross-layer | Resumable Upload Protocol for Files up to 10 GB | decided | A | — |
-| phase-03-videos/TD-05 | phase | Backend | Upload Limits, Part Size and Session Lifecycle | decided | A | — |
-| phase-03-videos/TD-06 | phase | Backend | Video Lifecycle State Model | decided | A | — |
-| phase-03-videos/TD-07 | phase | Backend | Short, Unique Public Video Identifier | decided | A | — |
-| phase-03-videos/TD-08 | phase | Cross-layer | Streaming and Download Delivery | decided | A | — |
-| phase-03-videos/TD-09 | phase | Backend | Read Access Policy for Videos in Phase 03 | decided | A | — |
-| phase-03-videos/TD-10 | phase | Backend | S3 Client Library for the Storage Integration | decided | A | @aws-sdk/client-s3, @aws-sdk/s3-request-presigner |
-| phase-03-videos/TD-11 | phase | Backend | Scheduler and Host Process for the Upload-Session Sweeper | decided | A | @nestjs/schedule |
-|     └─ Last revision: 2026-11-28 — After merging the `video-processing` slice into this doc, its `TD-01` (queue)… | | | | | | |
-| phase-03-videos/TD-12 | phase | Backend | Background Job Queue | decided | C | — |
-| phase-03-videos/TD-13 | phase | Backend | Upload Completion → Enqueue Consistency and Idempotency | decided | A | — |
-| phase-03-videos/TD-14 | phase | Backend | Video Worker Runtime and FFmpeg Invocation | decided | A | — |
-| phase-03-videos/TD-15 | phase | Backend | Processing Retry and Failure Policy | decided | A | — |
+| phase-03-videos/TD-01 | phase | Backend | S3-compatible Object Storage Server for Compose | decided | A (MinIO via a maintained community build, pinned by digest) | — |
+| phase-03-videos/TD-02 | phase | Backend | Bucket Layout, Object Keys and Credentials | decided | A (Single private bucket, keys derived from the video UUID, one app credential) | — |
+| phase-03-videos/TD-03 | phase | Cross-layer | Reaching Signed URLs from Outside the Compose Network | decided | A (Two S3 clients — internal endpoint for server operations, public endpoint for signing) | — |
+| phase-03-videos/TD-04 | phase | Cross-layer | Resumable Upload Protocol for Files up to 10 GB | decided | A (S3 multipart upload with per-part presigned URLs) | — |
+| phase-03-videos/TD-05 | phase | Backend | Upload Limits, Part Size and Session Lifecycle | decided | A (10 GiB, fixed 64 MiB parts, 1 h part URLs, 24 h session, app-level sweeper) | — |
+| phase-03-videos/TD-06 | phase | Backend | Video Lifecycle State Model | decided | A (Two independent columns — `status` + `processing_status`) | — |
+|     └─ Last revision: 2026-11-28 — Draft pre-registration contract fixed: the start-upload request carries… | | | | | | |
+| phase-03-videos/TD-07 | phase | Backend | Short, Unique Public Video Identifier | decided | A (11-character random base64url, `UNIQUE` column, retry on `23505`) | — |
+| phase-03-videos/TD-08 | phase | Cross-layer | Streaming and Download Delivery | decided | A (API authorizes, then `302` to a short-lived presigned GET) | — |
+| phase-03-videos/TD-09 | phase | Backend | Read Access Policy for Videos in Phase 03 | decided | A (Owner-only for every read in Phase 03; non-owners and anonymous get `404`) | — |
+| phase-03-videos/TD-10 | phase | Backend | S3 Client Library for the Storage Integration | decided | A (AWS SDK for JavaScript v3 — `@aws-sdk/client-s3` + `@aws-sdk/s3-request-presigner`) | @aws-sdk/client-s3, @aws-sdk/s3-request-presigner |
+| phase-03-videos/TD-11 | phase | Backend | Scheduler and Host Process for the Upload-Session Sweeper | decided | A (`@nestjs/schedule@^6` in the API process) | @nestjs/schedule |
+|     └─ Last revision: 2026-11-28 — Decision A reaffirmed after the slice merge. Updated rationale: the sweeper… | | | | | | |
+| phase-03-videos/TD-12 | phase | Backend | Background Job Queue | decided | C (PostgreSQL-backed queue — `pg-boss`) | pg-boss |
+|     └─ Last revision: 2026-11-28 — Library pinned to `pg-boss@^12` (current major, ESM-only, Node ≥ 22.12) | | | | | | |
+| phase-03-videos/TD-13 | phase | Backend | Upload Completion → Enqueue Consistency and Idempotency | decided | A (Transactional enqueue — job inserted in the same transaction as `queued`) | — |
+| phase-03-videos/TD-14 | phase | Backend | Video Worker Runtime and FFmpeg Invocation | decided | A (Second Nest entrypoint, own Compose service with FFmpeg, spawn with presigned-GET input) | ffmpeg |
+|     └─ Last revision: 2026-11-28 — FFmpeg/ffprobe source fixed: the Debian 12 (bookworm) `ffmpeg` package… | | | | | | |
+| phase-03-videos/TD-15 | phase | Backend | Processing Retry and Failure Policy | decided | A (Classified errors — terminal on unreadable media, 3 retries with exponential backoff on transient errors) | — |
 
 _Source files:_
 
@@ -118,6 +122,9 @@ _Source files:_
 **Recommendation:** Separating publication from processing lets Phase 04 extend the model without changing the meaning of existing values. **What would change this:** if Phase 04 decides that publication is just a timestamp (`published_at`) rather than a state, Option A still holds, with `status` replaced by that column.
 **Libraries:** —
 
+**Revisions:**
+- 2026-11-28 — Draft pre-registration contract fixed: the start-upload request carries `fileName`, `sizeBytes` and `contentType`; the video row references the owner's channel (`channel_id`, the 1:1 channel from Phase 02), and the draft's default title is the file name without its extension, editable in Phase 04. Rationale: resolves AMB-1 (draft fields, default title and owner FK were unset).
+
 ### phase-03-videos/TD-07
 
 **Recommendation:** The integration test must insert a duplicate `public_id` directly into the migrated schema, proving that the constraint, not the generator, prevents the conflict. **What would change this:** if product wants human-guessable sequential URLs (it does not today), Option B is preferable.
@@ -145,11 +152,15 @@ _Source files:_
 
 **Revisions:**
 - 2026-11-28 — After merging the `video-processing` slice into this doc, its `TD-01` (queue) is now TD-12 and its `TD-03` (worker) is TD-14; references in this TD's options were updated. The slice wording in this TD's Context and Options is historical. Rationale: the Phase 03 deliverable is a single decisions document. With one slice, Option B no longer creates a cross-slice cycle; the decision stays A on its remaining grounds (sweeper independent of the queue's ESM packaging question, documented Nest primitive), to be reconfirmed in `/plan-resolve`.
+- 2026-11-28 — Decision A reaffirmed after the slice merge. Updated rationale: the sweeper stays independent of the queue (it keeps cleaning up expired sessions even when pg-boss is unavailable or its ESM packaging changes), uses the documented Nest primitive, and the per-row lock makes redundant runs on several API instances harmless. Rationale: resolves IC-3; the cross-slice-cycle argument in the Recommendation no longer applies.
 
 ### phase-03-videos/TD-12
 
 **Recommendation:** The decisive operational consequence is the half-failure "DB committed, queue unavailable", which cannot happen because both live in one transaction. Postgres is already the system of record the worker must update. **What would change this:** if processing throughput or fan-out to several consumer types becomes a requirement, or the team prefers the NestJS-documented path, Option A (BullMQ) is preferable. That choice then requires a persistent Redis (AOF, `noeviction`) and TD-13 Option B or C. RabbitMQ only wins when consumers in other languages or cross-service routing appear.
-**Libraries:** —
+**Libraries:** pg-boss
+
+**Revisions:**
+- 2026-11-28 — Library pinned to `pg-boss@^12` (current major, ESM-only, Node ≥ 22.12). Rationale: resolves IC-1; keeps the current major. Consequence for the plan: SI-03.1 must prove that the CommonJS build loads it (`require(esm)` on Node 25) and that Jest/ts-jest can import it, and the Context7 reference must confirm `send(..., { db })`, `singletonKey` and how a handler fails a job without retry (TD-15's condition).
 
 ### phase-03-videos/TD-13
 
@@ -159,7 +170,10 @@ _Source files:_
 ### phase-03-videos/TD-14
 
 **Recommendation:** It gives the worker its own service while sharing the TypeORM model and conventions. Range reads keep the 10 GB file off the worker's disk and memory. **What would change this:** if the storage server fails the Range smoke test, or FFmpeg needs many random seeks on files whose `moov` atom is at the end, download the original to a size-capped temporary volume instead. That trades disk for robustness.
-**Libraries:** —
+**Libraries:** ffmpeg
+
+**Revisions:**
+- 2026-11-28 — FFmpeg/ffprobe source fixed: the Debian 12 (bookworm) `ffmpeg` package installed with `apt-get` in the worker image built from `node:25.6.0-slim`, i.e. FFmpeg 5.1.x as shipped by the distro. Rationale: resolves IC-2; no extra third-party image, and the `ffprobe -print_format json -show_format -show_streams` and `ffmpeg -ss … -frames:v 1` options used here exist in 5.1.
 
 ### phase-03-videos/TD-15
 
