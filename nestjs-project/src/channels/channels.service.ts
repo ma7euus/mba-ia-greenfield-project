@@ -9,11 +9,12 @@ const MAX_RETRIES = 5;
 
 function isPgUniqueViolationOnColumn(err: unknown, column: string): boolean {
   if (!(err instanceof QueryFailedError)) return false;
-  const e = err as any;
   return (
-    e.code === PG_UNIQUE_VIOLATION &&
-    typeof e.detail === 'string' &&
-    e.detail.includes(column)
+    'code' in err &&
+    err.code === PG_UNIQUE_VIOLATION &&
+    'detail' in err &&
+    typeof err.detail === 'string' &&
+    err.detail.includes(column)
   );
 }
 
@@ -58,5 +59,12 @@ export class ChannelsService {
         'Nickname conflict could not be resolved after max retries',
       );
     });
+  }
+
+  /** The channel owned by `userId` (1:1, created at signup), or `null`. */
+  async findByUserId(userId: string): Promise<Channel | null> {
+    return this.dataSource
+      .getRepository(Channel)
+      .findOne({ where: { user_id: userId } });
   }
 }

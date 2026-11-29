@@ -13,6 +13,8 @@ docker compose ps   # all services must show status "running"
 Then verify each infrastructure service is actually ready to accept connections — not just running:
 
 - **PostgreSQL:** `docker compose exec db pg_isready -U streamtube` — expect `accepting connections`
+- **MinIO:** `curl -s -o /dev/null -w '%{http_code}' http://localhost:9010/minio/health/live` — expect `200`; `minio-init` must show `Exited (0)` in `docker compose ps -a`
+- **Video worker:** `docker compose logs video-worker` — expect `Consuming video.process` and `Video worker ready`
 
 Only start the NestJS dev server (`npm run start:dev`) when the user **explicitly** asks to run the application — never as part of "start the environment".
 
@@ -34,6 +36,10 @@ docker compose exec nestjs-api npm run start:dev
 Services:
 - `nestjs-api` — NestJS API, port `3000`
 - `db` — PostgreSQL 17, port `5432`, database `streamtube`, user/password `streamtube`
+- `mailpit` — SMTP `1025`, web UI/API `http://localhost:8025`
+- `minio` — object storage, host ports `9010` (S3 API) and `9011` (console)
+- `minio-init` — one-shot bucket + app-credential setup (exits `0`)
+- `video-worker` — video processing worker (FFmpeg), no ports
 
 All verification and teardown commands run on the **host machine**:
 
@@ -51,6 +57,45 @@ docker compose logs db
 # Tear down the entire environment
 docker compose down
 ```
+
+## Videos Module
+
+Owner-only routes (JWT required; another channel's video answers `404 VIDEO_NOT_FOUND`):
+
+| Route | Purpose |
+|---|---|
+| `POST /videos` | Create the draft + multipart session (`sizeBytes` ≤ 10737418240, 64 MiB parts, 24 h session) |
+| `POST /videos/:publicId/upload/parts` | Presigned `UploadPart` URLs (1 h) for the given `partNumbers` |
+| `GET /videos/:publicId/upload/parts` | Parts the storage already confirmed (resume) |
+| `POST /videos/:publicId/upload/complete` | Validate parts, close the multipart, enqueue `video.process` (idempotent) |
+| `GET /videos/:publicId` | State and processing result |
+| `GET /videos/:publicId/stream` / `download` / `thumbnail` | `302` to a presigned `GET` (15 min) |
+
+Code layout:
+- `src/storage/`: S3 clients and presigning.
+- `src/queue/`: the pg-boss provider `PG_BOSS` and the `fromTypeOrm` adapter for transactional `send`.
+- `src/videos/`: the API side plus the upload sweeper.
+- `src/worker/`: the worker entrypoint, the `VideoProcessor` and the `FfmpegRunner`.
+
+Environment variables (validated in `src/config/env.validation.ts`):
+- `S3_BUCKET`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`: required.
+- `S3_REGION`, `S3_INTERNAL_ENDPOINT` (`http://minio:9000`) and `S3_PUBLIC_ENDPOINT` (`http://localhost:9010`): have defaults.
+- `MINIO_ROOT_USER` and `MINIO_ROOT_PASSWORD`: used only by `minio` and `minio-init`.
+
+Worker commands:
+
+```bash
+docker compose logs -f video-worker                      # watch processing
+docker compose restart video-worker                      # reload after code changes (it runs ts-node, no watch)
+docker compose exec video-worker ffprobe -version        # FFmpeg 5.1.x
+npm run start:worker:dev    # what the container runs: ts-node --transpile-only src/worker/main.ts
+npm run start:worker        # production: node dist/worker/main (after npm run build)
+```
+
+Testing notes:
+- The worker integration specs spawn real `ffprobe`/`ffmpeg` inside `nestjs-api`, so `Dockerfile.dev` also installs `ffmpeg`. The fixtures are `src/worker/__fixtures__/sample.mp4` and `corrupt.mp4`.
+- pg-boss is ESM-only. Jest transpiles it through `tsconfig.jest-esm-deps.json` (`transformIgnorePatterns` in the `package.json` jest config and in `test/jest-e2e.json`).
+- With `video-worker` running, a test may see its job consumed right after `complete`. Assert that the video left `uploading`, not that it is still `queued`.
 
 ## Commands
 

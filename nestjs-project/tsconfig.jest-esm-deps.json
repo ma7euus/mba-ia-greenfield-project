@@ -1,0 +1,13 @@
+{
+  "//": "Used only by Jest to transpile ESM-only node_modules (pg-boss and its ESM deps) to CommonJS. phase-03-videos/TD-12 revision.",
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": false,
+    "module": "commonjs",
+    "moduleResolution": "node10",
+    "target": "ES2023",
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "sourceMap": true
+  }
+}

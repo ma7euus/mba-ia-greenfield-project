@@ -4,7 +4,17 @@
   "testEnvironment": "node",
   "testRegex": ".e2e-spec.ts$",
   "transform": {
-    "^.+\\.(t|j)s$": "ts-jest"
+    "^.+\\.ts$": "ts-jest",
+    "^.+\\.js$": [
+      "ts-jest",
+      {
+        "tsconfig": "<rootDir>/tsconfig.jest-esm-deps.json",
+        "isolatedModules": true
+      }
+    ]
   },
-  "setupFiles": ["dotenv/config"]
+  "setupFiles": ["dotenv/config"],
+  "transformIgnorePatterns": [
+    "/node_modules/(?!(pg-boss|serialize-error|non-error)/)"
+  ]
 }
