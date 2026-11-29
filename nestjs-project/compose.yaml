@@ -73,6 +73,22 @@ services:
       - S3_SECRET_KEY=${S3_SECRET_KEY}
     restart: "no"
 
+  video-worker:
+    # Separate process for FFmpeg processing (phase-03-videos/TD-14).
+    build:
+      context: .
+      dockerfile: Dockerfile.worker
+    volumes:
+      - .:/home/node/app
+    depends_on:
+      db:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
 volumes:
   minio-data:
 

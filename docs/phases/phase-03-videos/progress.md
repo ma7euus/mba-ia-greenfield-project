@@ -1,7 +1,7 @@
 # phase-03-videos — Progress
 
 **Status:** in_progress
-**SIs:** 8/12 completed
+**SIs:** 9/12 completed
 
 ### SI-03.1 — Infra: object storage no Compose e config S3
 - **Status:** completed
@@ -82,9 +82,15 @@
   - Os ACs #3 (rollback na falha do job) e #4 (`NoSuchUpload` com objeto presente) ficam no teste de integração, como a spec E2E já indicava.
 
 ### SI-03.9 — Infra: serviço do worker de vídeo no Compose
-- **Status:** pending
-- **Tests:** pending
-- **Observations:** none
+- **Status:** completed
+- **Tests:** 2 passing (`src/worker/worker.module.integration-spec.ts`) + re-run de `test/app.e2e-spec.ts` (1 passing) após o refactor da config TypeORM
+- **Observations:**
+  - **Factory TypeORM compartilhada:** as opções saíram do `AppModule` para `src/database/typeorm-options.ts` (`typeOrmOptionsFactory`), usadas pela API e pelo worker, para não duplicar parâmetros de conexão (convenção herdada da Fase 01).
+  - **Como o worker roda:** no dev, `npm run start:worker:dev` (`ts-node --transpile-only src/worker/main.ts`) — não `nest start --watch`, porque o `deleteOutDir` do Nest CLI apagaria o `dist/` da API (mesmo volume). Overrides de `module`/`moduleResolution` no `ts-node` falham contra o `tsconfig` (`nodenext` + `resolvePackageJsonExports`); sem override, `nodenext` já emite CommonJS. Em produção, `npm run start:worker` (`node dist/worker/main`); `nest build` gera `dist/worker/main.js`.
+  - `Dockerfile.worker` = `node:25.6.0-slim` + `apt-get install ffmpeg procps`; `ffprobe -version` no container: `5.1.9-0+deb12u1`.
+  - Serviço `video-worker` no Compose: mesmo volume do código, `depends_on` `db` e `minio` saudáveis e `minio-init` concluído, `restart: unless-stopped`. Log de subida: `Video worker ready`.
+  - **Teste do módulo renomeado:** o plano previa `worker.module.spec.ts`; como TypeORM e pg-boss conectam no init, virou `*.integration-spec.ts` (convenção do `nestjs-project/CLAUDE.md`). O teste prova que o worker não tem `SchedulerRegistry` nem o trigger do sweeper — fecha o AC pendente da SI-03.7.
+  - Não houve entrada em `nest-cli.json`: o build padrão já compila `src/worker/`.
 
 ### SI-03.10 — Implementar processamento do vídeo no worker (duração, metadados e thumbnail)
 - **Status:** pending
