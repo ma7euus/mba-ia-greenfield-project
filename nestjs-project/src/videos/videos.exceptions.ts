@@ -42,3 +42,17 @@ export class UploadIncompleteException extends DomainException {
     super('UPLOAD_INCOMPLETE', 422, `Upload is incomplete: ${reason}`);
   }
 }
+
+/** Stream/download before the original is complete (`uploading` or `upload_expired`) (phase-03-videos/TD-08). */
+export class VideoNotAvailableException extends DomainException {
+  constructor() {
+    super('VIDEO_NOT_AVAILABLE', 409, 'Video original is not available yet');
+  }
+}
+
+/** Thumbnail requested while `processing_status` ≠ `ready` (phase-03-videos/TD-06, TD-08). */
+export class VideoNotReadyException extends DomainException {
+  constructor() {
+    super('VIDEO_NOT_READY', 409, 'Video is not ready');
+  }
+}

@@ -6,6 +6,7 @@ import {
   HttpStatus,
   Param,
   Post,
+  Redirect,
 } from '@nestjs/common';
 import {
   ApiBearerAuth,
@@ -23,8 +24,10 @@ import { VideosService } from './videos.service';
 import type {
   CompleteUploadResponse,
   PartUrlsResponse,
+  RedirectTarget,
   StartUploadResponse,
   UploadedPartsResponse,
+  VideoDetailsResponse,
 } from './videos.types';
 
 @ApiTags('videos')
@@ -169,5 +172,99 @@ export class VideosController {
     @Param('publicId') publicId: string,
   ): Promise<CompleteUploadResponse> {
     return this.videosService.completeUpload(user.sub, publicId);
+  }
+
+  @Get(':publicId')
+  @ApiOperation({
+    summary: 'Get a video',
+    description:
+      'Owner view of the video state and processing result (duration, metadata, thumbnail availability, error).',
+  })
+  @ApiResponse({ status: 200, description: 'Video state' })
+  @ApiResponse({
+    status: 404,
+    description: 'Video not found (VIDEO_NOT_FOUND)',
+    schema: { $ref: getSchemaPath(ApiErrorEnvelope) },
+  })
+  async getVideo(
+    @CurrentUser() user: JwtPayload,
+    @Param('publicId') publicId: string,
+  ): Promise<VideoDetailsResponse> {
+    return this.videosService.getOwnedVideo(user.sub, publicId);
+  }
+
+  @Get(':publicId/stream')
+  @Redirect()
+  @ApiOperation({
+    summary: 'Stream the original',
+    description:
+      'Redirects (302) to a short-lived presigned GET of the original; the storage serves Range requests (206/416).',
+  })
+  @ApiResponse({ status: 302, description: 'Location: presigned URL' })
+  @ApiResponse({
+    status: 404,
+    description: 'Video not found (VIDEO_NOT_FOUND)',
+    schema: { $ref: getSchemaPath(ApiErrorEnvelope) },
+  })
+  @ApiResponse({
+    status: 409,
+    description: 'Original not complete yet (VIDEO_NOT_AVAILABLE)',
+    schema: { $ref: getSchemaPath(ApiErrorEnvelope) },
+  })
+  async stream(
+    @CurrentUser() user: JwtPayload,
+    @Param('publicId') publicId: string,
+  ): Promise<RedirectTarget> {
+    return this.videosService.getPlaybackUrl(user.sub, publicId);
+  }
+
+  @Get(':publicId/download')
+  @Redirect()
+  @ApiOperation({
+    summary: 'Download the original',
+    description:
+      'Redirects (302) to a presigned GET whose response carries Content-Disposition: attachment.',
+  })
+  @ApiResponse({ status: 302, description: 'Location: presigned URL' })
+  @ApiResponse({
+    status: 404,
+    description: 'Video not found (VIDEO_NOT_FOUND)',
+    schema: { $ref: getSchemaPath(ApiErrorEnvelope) },
+  })
+  @ApiResponse({
+    status: 409,
+    description: 'Original not complete yet (VIDEO_NOT_AVAILABLE)',
+    schema: { $ref: getSchemaPath(ApiErrorEnvelope) },
+  })
+  async download(
+    @CurrentUser() user: JwtPayload,
+    @Param('publicId') publicId: string,
+  ): Promise<RedirectTarget> {
+    return this.videosService.getDownloadUrl(user.sub, publicId);
+  }
+
+  @Get(':publicId/thumbnail')
+  @Redirect()
+  @ApiOperation({
+    summary: 'Get the thumbnail',
+    description:
+      'Redirects (302) to a presigned GET of the JPEG thumbnail, available once the video is ready.',
+  })
+  @ApiResponse({ status: 302, description: 'Location: presigned URL' })
+  @ApiResponse({
+    status: 404,
+    description: 'Video not found (VIDEO_NOT_FOUND)',
+    schema: { $ref: getSchemaPath(ApiErrorEnvelope) },
+  })
+  @ApiResponse({
+    status: 409,
+    description: 'Video not ready (VIDEO_NOT_READY)',
+    schema: { $ref: getSchemaPath(ApiErrorEnvelope) },
+  })
+  async thumbnail(
+    @CurrentUser() user: JwtPayload,
+    @Param('publicId') publicId: string,
+  ): Promise<RedirectTarget> {
+    return this.videosService.getThumbnailUrl(user.sub, publicId);
   }
 }

@@ -8,10 +8,16 @@ import { Video } from './entities/video.entity';
 import {
   InvalidPartNumberException,
   UploadSessionExpiredException,
+  VideoNotAvailableException,
   VideoNotFoundException,
+  VideoNotReadyException,
   VideoNotUploadingException,
 } from './videos.exceptions';
-import { titleFromFileName, VideosService } from './videos.service';
+import {
+  attachmentDisposition,
+  titleFromFileName,
+  VideosService,
+} from './videos.service';
 
 const publicIdCollision = () =>
   new QueryFailedError('INSERT INTO videos', [], {
@@ -29,6 +35,20 @@ describe('titleFromFileName', () => {
   });
 });
 
+describe('attachmentDisposition', () => {
+  it('should keep a plain ASCII name and add the UTF-8 form', () => {
+    expect(attachmentDisposition('aula.mp4')).toBe(
+      `attachment; filename="aula.mp4"; filename*=UTF-8''aula.mp4`,
+    );
+  });
+
+  it('should neutralize quotes and non-ASCII in the fallback name', () => {
+    expect(attachmentDisposition('aula "1" ç.mp4')).toBe(
+      `attachment; filename="aula _1_ _.mp4"; filename*=UTF-8''aula%20%221%22%20%C3%A7.mp4`,
+    );
+  });
+});
+
 describe('VideosService', () => {
   let service: VideosService;
   const videoRepository = {
@@ -42,6 +62,7 @@ describe('VideosService', () => {
     abortMultipartUpload: jest.fn(),
     presignUploadPart: jest.fn(),
     listParts: jest.fn(),
+    presignGetObject: jest.fn(),
   };
 
   beforeEach(async () => {
@@ -257,6 +278,137 @@ describe('VideosService', () => {
         partCount: 2,
         parts: [{ partNumber: 1, size: 67108864, etag: '"e1"' }],
       });
+    });
+  });
+
+  describe('read operations', () => {
+    const ownedVideo = (overrides: Partial<Video> = {}): Partial<Video> => ({
+      id: 'video-1',
+      public_id: 'abcdefghijk',
+      channel_id: 'channel-1',
+      title: 'aula',
+      status: 'draft',
+      processing_status: 'ready',
+      size_bytes: 1024,
+      content_type: 'video/mp4',
+      original_file_name: 'aula.mp4',
+      original_key: 'videos/video-1/original',
+      thumbnail_key: 'videos/video-1/thumbnail.jpg',
+      duration_seconds: 2,
+      metadata: null,
+      processing_error: null,
+      created_at: new Date('2026-11-28T10:00:00Z'),
+      updated_at: new Date('2026-11-28T10:05:00Z'),
+      ...overrides,
+    });
+
+    beforeEach(() => {
+      storageService.presignGetObject.mockResolvedValue({
+        url: 'https://storage/signed',
+        expiresAt: new Date(),
+      });
+    });
+
+    it('should map the owner view with hasThumbnail from the thumbnail key', async () => {
+      videoRepository.findOne.mockResolvedValue(ownedVideo());
+
+      const result = await service.getOwnedVideo('user-1', 'abcdefghijk');
+
+      expect(result).toMatchObject({
+        publicId: 'abcdefghijk',
+        processingStatus: 'ready',
+        durationSeconds: 2,
+        hasThumbnail: true,
+        processingError: null,
+        createdAt: '2026-11-28T10:00:00.000Z',
+      });
+      expect(videoRepository.findOne).toHaveBeenCalledWith({
+        where: { public_id: 'abcdefghijk', channel_id: 'channel-1' },
+      });
+    });
+
+    it('should return 404 for a video of another channel before any storage call', async () => {
+      videoRepository.findOne.mockResolvedValue(null);
+
+      for (const call of [
+        () => service.getOwnedVideo('user-2', 'abcdefghijk'),
+        () => service.getPlaybackUrl('user-2', 'abcdefghijk'),
+        () => service.getDownloadUrl('user-2', 'abcdefghijk'),
+        () => service.getThumbnailUrl('user-2', 'abcdefghijk'),
+      ]) {
+        await expect(call()).rejects.toBeInstanceOf(VideoNotFoundException);
+      }
+      expect(storageService.presignGetObject).not.toHaveBeenCalled();
+    });
+
+    it.each(['queued', 'processing', 'ready', 'failed'] as const)(
+      'should presign playback of the original when %s',
+      async (processingStatus) => {
+        videoRepository.findOne.mockResolvedValue(
+          ownedVideo({ processing_status: processingStatus }),
+        );
+
+        await expect(
+          service.getPlaybackUrl('user-1', 'abcdefghijk'),
+        ).resolves.toEqual({ url: 'https://storage/signed', statusCode: 302 });
+        expect(storageService.presignGetObject).toHaveBeenCalledWith(
+          'videos/video-1/original',
+        );
+      },
+    );
+
+    it.each(['uploading', 'upload_expired'] as const)(
+      'should refuse playback and download while %s',
+      async (processingStatus) => {
+        videoRepository.findOne.mockResolvedValue(
+          ownedVideo({ processing_status: processingStatus }),
+        );
+
+        await expect(
+          service.getPlaybackUrl('user-1', 'abcdefghijk'),
+        ).rejects.toBeInstanceOf(VideoNotAvailableException);
+        await expect(
+          service.getDownloadUrl('user-1', 'abcdefghijk'),
+        ).rejects.toBeInstanceOf(VideoNotAvailableException);
+      },
+    );
+
+    it('should presign the download with an attachment disposition', async () => {
+      videoRepository.findOne.mockResolvedValue(ownedVideo());
+
+      await service.getDownloadUrl('user-1', 'abcdefghijk');
+
+      expect(storageService.presignGetObject).toHaveBeenCalledWith(
+        'videos/video-1/original',
+        { contentDisposition: attachmentDisposition('aula.mp4') },
+      );
+    });
+
+    it.each(['uploading', 'queued', 'processing', 'failed'] as const)(
+      'should refuse the thumbnail while %s',
+      async (processingStatus) => {
+        videoRepository.findOne.mockResolvedValue(
+          ownedVideo({
+            processing_status: processingStatus,
+            thumbnail_key: null,
+          }),
+        );
+
+        await expect(
+          service.getThumbnailUrl('user-1', 'abcdefghijk'),
+        ).rejects.toBeInstanceOf(VideoNotReadyException);
+      },
+    );
+
+    it('should presign the thumbnail once ready', async () => {
+      videoRepository.findOne.mockResolvedValue(ownedVideo());
+
+      await expect(
+        service.getThumbnailUrl('user-1', 'abcdefghijk'),
+      ).resolves.toEqual({ url: 'https://storage/signed', statusCode: 302 });
+      expect(storageService.presignGetObject).toHaveBeenCalledWith(
+        'videos/video-1/thumbnail.jpg',
+      );
     });
   });
 });

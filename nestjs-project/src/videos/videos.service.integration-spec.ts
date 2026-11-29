@@ -9,6 +9,7 @@ import { Channel } from '../channels/entities/channel.entity';
 import databaseConfig from '../config/database.config';
 import storageConfig from '../config/storage.config';
 import { PG_BOSS, QUEUE_NAMES } from '../queue/queue.constants';
+import { STORAGE_KEYS } from '../storage/storage-keys';
 import { StorageService } from '../storage/storage.service';
 import {
   cleanAllTables,
@@ -17,6 +18,7 @@ import {
 import { User } from '../users/entities/user.entity';
 import { Video } from './entities/video.entity';
 import { VideosModule } from './videos.module';
+import { generatePublicId } from './public-id.util';
 import { VideosService } from './videos.service';
 
 const ALL_ENTITIES = [User, Channel, RefreshToken, VerificationToken, Video];
@@ -270,5 +272,87 @@ describe('VideosService (integration)', () => {
       expect(result.processingStatus).toBe('queued');
       await expect(jobsFor(video.id)).resolves.toHaveLength(1);
     }, 60000);
+  });
+
+  describe('read URLs', () => {
+    const ORIGINAL = Buffer.from(
+      Array.from({ length: 4096 }, (_, i) => i % 251),
+    );
+    const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+
+    /** A video whose original is complete in storage, in the given state. */
+    async function storedVideo(
+      processingStatus: 'queued' | 'ready',
+    ): Promise<Video> {
+      const video = await videoRepository.save(
+        videoRepository.create({
+          public_id: generatePublicId(),
+          channel_id: channelId,
+          title: 'aula',
+          processing_status: processingStatus,
+          original_file_name: 'aula final.mp4',
+          content_type: 'video/mp4',
+          size_bytes: ORIGINAL.length,
+          part_size: 67108864,
+          part_count: 1,
+          upload_id: null,
+          upload_expires_at: new Date(Date.now() + 3600 * 1000),
+          original_key: 'pending',
+        }),
+      );
+      video.original_key = STORAGE_KEYS.original(video.id);
+      await storage.putObject(video.original_key, ORIGINAL, 'video/mp4');
+      if (processingStatus === 'ready') {
+        video.thumbnail_key = STORAGE_KEYS.thumbnail(video.id);
+        await storage.putObject(video.thumbnail_key, JPEG, 'image/jpeg');
+      }
+      return videoRepository.save(video);
+    }
+
+    it('should return a stream URL whose storage answers Range with 206 and 416 out of bounds', async () => {
+      const video = await storedVideo('ready');
+
+      const { url } = await service.getPlaybackUrl(ownerId, video.public_id);
+
+      const partial = await fetch(url, { headers: { Range: 'bytes=0-1023' } });
+      expect(partial.status).toBe(206);
+      expect(partial.headers.get('content-range')).toBe(
+        `bytes 0-1023/${ORIGINAL.length}`,
+      );
+      expect(Buffer.from(await partial.arrayBuffer())).toEqual(
+        ORIGINAL.subarray(0, 1024),
+      );
+      const outOfRange = await fetch(url, {
+        headers: { Range: `bytes=${ORIGINAL.length + 10}-` },
+      });
+      expect(outOfRange.status).toBe(416);
+    });
+
+    it('should return a download URL served with Content-Disposition: attachment and the original bytes', async () => {
+      const video = await storedVideo('queued');
+
+      const { url } = await service.getDownloadUrl(ownerId, video.public_id);
+
+      const response = await fetch(url);
+      expect(response.status).toBe(200);
+      expect(response.headers.get('content-disposition')).toMatch(
+        /^attachment; filename="aula final\.mp4"/,
+      );
+      expect(Buffer.from(await response.arrayBuffer())).toEqual(ORIGINAL);
+    });
+
+    it('should serve the thumbnail only once ready', async () => {
+      const queued = await storedVideo('queued');
+      await expect(
+        service.getThumbnailUrl(ownerId, queued.public_id),
+      ).rejects.toMatchObject({ errorCode: 'VIDEO_NOT_READY' });
+
+      const ready = await storedVideo('ready');
+      const { url } = await service.getThumbnailUrl(ownerId, ready.public_id);
+
+      const response = await fetch(url);
+      expect(response.status).toBe(200);
+      expect(Buffer.from(await response.arrayBuffer())).toEqual(JPEG);
+    });
   });
 });

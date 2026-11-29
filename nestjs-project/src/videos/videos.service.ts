@@ -29,14 +29,18 @@ import {
   InvalidPartNumberException,
   UploadIncompleteException,
   UploadSessionExpiredException,
+  VideoNotAvailableException,
   VideoNotFoundException,
+  VideoNotReadyException,
   VideoNotUploadingException,
 } from './videos.exceptions';
 import type {
   CompleteUploadResponse,
   PartUrlsResponse,
+  RedirectTarget,
   StartUploadResponse,
   UploadedPartsResponse,
+  VideoDetailsResponse,
 } from './videos.types';
 
 const PG_UNIQUE_VIOLATION = '23505';
@@ -53,6 +57,24 @@ function isPublicIdCollision(error: unknown): boolean {
     driverError?.code === PG_UNIQUE_VIOLATION &&
     driverError?.constraint === PUBLIC_ID_CONSTRAINT
   );
+}
+
+/** States in which the original object is complete in storage (phase-03-videos/TD-08). */
+const ORIGINAL_AVAILABLE_STATUSES: ReadonlySet<string> = new Set([
+  VIDEO_PROCESSING_STATUS.QUEUED,
+  VIDEO_PROCESSING_STATUS.PROCESSING,
+  VIDEO_PROCESSING_STATUS.READY,
+  VIDEO_PROCESSING_STATUS.FAILED,
+]);
+
+/**
+ * `Content-Disposition` for downloads (phase-03-videos/TD-08, TD-10): an ASCII
+ * `filename` fallback with quotes/control chars replaced, plus the RFC 5987
+ * `filename*` carrying the original UTF-8 name.
+ */
+export function attachmentDisposition(fileName: string): string {
+  const fallback = fileName.replace(/[^\x20-\x7e]|["\\]/g, '_');
+  return `attachment; filename="${fallback}"; filename*=UTF-8''${encodeURIComponent(fileName)}`;
 }
 
 /** `aula.final.mp4` → `aula.final`; a name made only of an extension is kept as is. */
@@ -275,6 +297,80 @@ export class VideosService {
       { videoId: video.id },
       { db: fromTypeOrm(manager.queryRunner!), singletonKey: video.id },
     );
+  }
+
+  /** Owner view of the video and its processing result (phase-03-videos/TD-06, TD-09). */
+  async getOwnedVideo(
+    userId: string,
+    publicId: string,
+  ): Promise<VideoDetailsResponse> {
+    const video = await this.findOwnedVideo(userId, publicId);
+    return {
+      id: video.id,
+      publicId: video.public_id,
+      title: video.title,
+      status: video.status,
+      processingStatus: video.processing_status,
+      sizeBytes: video.size_bytes,
+      contentType: video.content_type,
+      durationSeconds: video.duration_seconds,
+      metadata: video.metadata,
+      hasThumbnail: video.thumbnail_key !== null,
+      processingError: video.processing_error,
+      createdAt: video.created_at.toISOString(),
+      updatedAt: video.updated_at.toISOString(),
+    };
+  }
+
+  /** Presigned GET of the original; the storage serves `Range` (phase-03-videos/TD-08). */
+  async getPlaybackUrl(
+    userId: string,
+    publicId: string,
+  ): Promise<RedirectTarget> {
+    const video = await this.findOwnedVideo(userId, publicId);
+    this.assertOriginalAvailable(video);
+    const { url } = await this.storageService.presignGetObject(
+      video.original_key,
+    );
+    return { url, statusCode: 302 };
+  }
+
+  /** Same as playback, with `Content-Disposition: attachment` (phase-03-videos/TD-08, TD-10). */
+  async getDownloadUrl(
+    userId: string,
+    publicId: string,
+  ): Promise<RedirectTarget> {
+    const video = await this.findOwnedVideo(userId, publicId);
+    this.assertOriginalAvailable(video);
+    const { url } = await this.storageService.presignGetObject(
+      video.original_key,
+      { contentDisposition: attachmentDisposition(video.original_file_name) },
+    );
+    return { url, statusCode: 302 };
+  }
+
+  /** Presigned GET of the thumbnail, only once `ready` (phase-03-videos/TD-02, TD-08). */
+  async getThumbnailUrl(
+    userId: string,
+    publicId: string,
+  ): Promise<RedirectTarget> {
+    const video = await this.findOwnedVideo(userId, publicId);
+    if (
+      video.processing_status !== VIDEO_PROCESSING_STATUS.READY ||
+      !video.thumbnail_key
+    ) {
+      throw new VideoNotReadyException();
+    }
+    const { url } = await this.storageService.presignGetObject(
+      video.thumbnail_key,
+    );
+    return { url, statusCode: 302 };
+  }
+
+  private assertOriginalAvailable(video: Video): void {
+    if (!ORIGINAL_AVAILABLE_STATUSES.has(video.processing_status)) {
+      throw new VideoNotAvailableException();
+    }
   }
 
   /**

@@ -1,4 +1,8 @@
 import type { VideoProcessingStatus, VideoStatus } from './videos.constants';
+import type {
+  VideoMetadata,
+  VideoProcessingError,
+} from './entities/video.entity';
 
 /** Response of POST /videos (### API Contracts → POST /videos). */
 export interface StartUploadResponse {
@@ -30,4 +34,27 @@ export interface UploadedPartsResponse {
 export interface CompleteUploadResponse {
   publicId: string;
   processingStatus: VideoProcessingStatus;
+}
+
+/** Response of GET /videos/:publicId (phase-03-videos/TD-06, TD-09). */
+export interface VideoDetailsResponse {
+  id: string;
+  publicId: string;
+  title: string;
+  status: VideoStatus;
+  processingStatus: VideoProcessingStatus;
+  sizeBytes: number;
+  contentType: string;
+  durationSeconds: number | null;
+  metadata: VideoMetadata | null;
+  hasThumbnail: boolean;
+  processingError: VideoProcessingError | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** Target of the 302 issued by the stream/download/thumbnail routes (phase-03-videos/TD-08). */
+export interface RedirectTarget {
+  url: string;
+  statusCode: 302;
 }

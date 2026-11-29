@@ -1,7 +1,7 @@
 # phase-03-videos — Progress
 
 **Status:** in_progress
-**SIs:** 10/12 completed
+**SIs:** 11/12 completed
 
 ### SI-03.1 — Infra: object storage no Compose e config S3
 - **Status:** completed
@@ -108,9 +108,13 @@
   - **Lint pendente das SIs anteriores corrigido:** o mock `save` em `videos.service.spec.ts` ganhou tipo (eram `no-unsafe-member-access`) e o `query` em `queue.module.integration-spec.ts` usa o genérico em vez de cast (`no-unnecessary-type-assertion`). `npx eslint src test` está limpo.
 
 ### SI-03.11 — Endpoints de consulta, streaming, download e thumbnail
-- **Status:** pending
-- **Tests:** pending
-- **Observations:** none
+- **Status:** completed
+- **Tests:** 61 passing em `src/videos` (unit: disponibilidade por estado, 404 antes de qualquer chamada ao storage, `attachmentDisposition`; integration com MinIO real: `206`/`Content-Range`/`416` no stream, `Content-Disposition: attachment` e bytes idênticos no download, thumbnail só em `ready`) + 22 E2E de vídeos (`test/videos-read.e2e-spec.ts` novo com os 6 cenários da spec, mais re-run das 3 suítes anteriores)
+- **Observations:**
+  - **Redirect:** as três rotas de bytes usam `@Redirect()` e o service devolve `{ url, statusCode: 302 }`, assinado com o cliente público (TD-03). O TTL é o `READ_URL_TTL_SECONDS` (15 min) já definido no storage.
+  - **Disponibilidade:** stream e download aceitam `queued`, `processing`, `ready` e `failed`, porque o original já está completo nesses estados. `uploading` e `upload_expired` dão `409 VIDEO_NOT_AVAILABLE`. A thumbnail exige `ready` e `thumbnail_key`; fora disso, `409 VIDEO_NOT_READY`.
+  - **`Content-Disposition` do download:** além do `filename="…"` pedido no plano, o service gera um fallback ASCII (aspas, `\` e caracteres não ASCII trocados por `_`) e um `filename*=UTF-8''…` (RFC 5987), para que um nome com aspas não quebre o header e nomes acentuados cheguem intactos.
+  - **E2E com o worker ao vivo:** o vídeo `ready` do setup sobe pelo fluxo real (`POST /videos` → parte → `complete`), e o resultado do processamento é gravado pelo teste. Escritas tardias do worker são inofensivas, porque o claim e o resultado dele são condicionais ao estado. O cenário de thumbnail antes de `ready` envia bytes que não são vídeo, então o worker só consegue levá-lo a `failed`, que também responde `409`.
 
 ### SI-03.12 — Aceite da fase e documentação de IA
 - **Status:** pending
