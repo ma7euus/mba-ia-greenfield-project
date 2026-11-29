@@ -118,3 +118,71 @@ Content-Type: {{contentType}}
   "token": "{{resetToken}}",
   "new_password": "new-password123"
 }
+
+
+###
+# ─────────────────────────────────────────────
+# VÍDEOS — UPLOAD, PROCESSAMENTO E LEITURA (Fase 03)
+# ─────────────────────────────────────────────
+# Os bytes NÃO passam pela API: as partes vão direto ao storage pelas URLs
+# pré-assinadas (endpoint público http://localhost:9010). O vídeo segue
+# uploading → queued → processing → ready | failed (ou upload_expired).
+# Exemplo de envio de uma parte pelo host:
+#   dd if=video.mp4 bs=67108864 skip=0 count=1 | curl -X PUT --data-binary @- "<url da parte 1>"
+
+@videoPublicId = {{startUpload.response.body.$.publicId}}
+
+### 10. Iniciar upload — cria o rascunho e a sessão multipart (até 10 GiB, partes de 64 MiB)
+# @name startUpload
+POST {{baseUrl}}/videos
+Authorization: Bearer {{accessToken}}
+Content-Type: {{contentType}}
+
+{
+  "fileName": "aula.mp4",
+  "sizeBytes": 104857600,
+  "contentType": "video/mp4"
+}
+
+
+### 11. Pedir URLs pré-assinadas das partes (válidas por 1 h)
+POST {{baseUrl}}/videos/{{videoPublicId}}/upload/parts
+Authorization: Bearer {{accessToken}}
+Content-Type: {{contentType}}
+
+{
+  "partNumbers": [1, 2]
+}
+
+
+### 12. Listar as partes já recebidas pelo storage (retomar upload interrompido)
+GET {{baseUrl}}/videos/{{videoPublicId}}/upload/parts
+Authorization: Bearer {{accessToken}}
+
+
+### 13. Concluir o upload — valida as partes e enfileira o processamento (idempotente)
+POST {{baseUrl}}/videos/{{videoPublicId}}/upload/complete
+Authorization: Bearer {{accessToken}}
+
+
+### 14. Consultar o vídeo — estado e resultado do processamento
+GET {{baseUrl}}/videos/{{videoPublicId}}
+Authorization: Bearer {{accessToken}}
+
+
+### 15. Streaming — 302 para URL pré-assinada; o storage atende Range (206/416)
+# @no-redirect
+GET {{baseUrl}}/videos/{{videoPublicId}}/stream
+Authorization: Bearer {{accessToken}}
+
+
+### 16. Download — 302 para URL com Content-Disposition: attachment
+# @no-redirect
+GET {{baseUrl}}/videos/{{videoPublicId}}/download
+Authorization: Bearer {{accessToken}}
+
+
+### 17. Thumbnail — 302 para o JPEG (só em ready; antes disso 409 VIDEO_NOT_READY)
+# @no-redirect
+GET {{baseUrl}}/videos/{{videoPublicId}}/thumbnail
+Authorization: Bearer {{accessToken}}

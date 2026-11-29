@@ -1,7 +1,7 @@
 # phase-03-videos — Progress
 
-**Status:** in_progress
-**SIs:** 11/12 completed
+**Status:** completed
+**SIs:** 12/12 completed
 
 ### SI-03.1 — Infra: object storage no Compose e config S3
 - **Status:** completed
@@ -117,6 +117,38 @@
   - **E2E com o worker ao vivo:** o vídeo `ready` do setup sobe pelo fluxo real (`POST /videos` → parte → `complete`), e o resultado do processamento é gravado pelo teste. Escritas tardias do worker são inofensivas, porque o claim e o resultado dele são condicionais ao estado. O cenário de thumbnail antes de `ready` envia bytes que não são vídeo, então o worker só consegue levá-lo a `failed`, que também responde `409`.
 
 ### SI-03.12 — Aceite da fase e documentação de IA
-- **Status:** pending
-- **Tests:** pending
-- **Observations:** none
+- **Status:** completed
+- **Tests:** no tests (aceite manual no host, registrado abaixo; os comportamentos estão cobertos pelos testes das SIs 03.1–03.11)
+- **Observations:**
+  - **Como o ensaio rodou:** em 2026-11-28, no host com `curl` + `jq`, contra `http://localhost:3000` (API em `start:dev`, parada ao fim) e o endpoint público do storage `http://localhost:9010`. O usuário foi criado pelo fluxo real: register, token lido da API do Mailpit, confirm-email, login.
+  - **Arquivo máximo:** `~/.cache/streamtube-acceptance/max.mp4` é o `sample.mp4` (2 s, faststart) estendido com `truncate -s 10737418240`. `stat` confirma 10737418240 bytes e o `ffprobe` do host lê 2.000000 s.
+  - **Máximo + 1:** `POST /videos` com `sizeBytes: 10737418241` → `HTTP 400`.
+  - **Divergência de tamanho:** declarou 2097152 bytes e enviou 1048576 na parte 1 (`PUT` → `200`). `complete` → `HTTP 422 {"error":"UPLOAD_INCOMPLETE","message":"Upload is incomplete: received 1048576 bytes, declared 2097152"}`.
+  - **Upload de 10737418240 bytes:** `POST /videos` → `partSize 67108864`, `partCount 160`. Cada parte foi enviada do host com `dd if=max.mp4 bs=67108864 skip=N count=1 | curl -X PUT --data-binary @- <url>`, e todas responderam `200`. As 144 primeiras partes levaram 30 s (≈ 300 MiB/s).
+  - **API responsiva durante o envio:** entre cada lote de 16 partes, `GET /videos/:publicId/upload/parts` respondeu `200` em 5–14 ms.
+  - **Retomada:** depois de o throttler interromper o script (ver abaixo), um novo login seguido de `GET upload/parts` listou 144/160 partes no storage. Só as 16 que faltavam (`[145..160]`) foram pedidas e enviadas.
+  - **Conclusão e processamento:** `complete` → `200 {"processingStatus":"queued"}`. Sete segundos depois, `GET /videos/:publicId` → `{"processingStatus":"ready","sizeBytes":10737418240,"durationSeconds":2,"hasThumbnail":true,"processingError":null}`.
+  - **URLs pré-assinadas a partir do host:** o `302` do stream aponta para `http://localhost:9010`.
+    - Stream com `Range: bytes=0-1023` → `206 Partial Content`, `Content-Length: 1024`, `Content-Range: bytes 0-1023/10737418240`; um range além do fim → `416`.
+    - Download → `Content-Disposition: attachment; filename="max.mp4"; filename*=UTF-8''max.mp4`.
+    - Thumbnail → `200 image/jpeg 6622 bytes`.
+  - **Throttler global (fora de escopo, tarefa separada):** o `ThrottlerGuard` da Fase 02 é `APP_GUARD` com `{ ttl: 60000, limit: 10 }` e vale para todas as rotas autenticadas, não só as de auth. A 11ª chamada a `POST /videos/:publicId/upload/parts` dentro de um minuto recebeu `429` (confirmado com 11 chamadas a `GET /auth/me`: 10 × `200`, depois `429`). Um cliente consegue concluir o upload de 10 GiB pedindo URLs de várias partes por chamada, mas polling de estado e uploads em lotes pequenos esbarram no limite. Ajustar o limite por rota, com `@Throttle`/`@SkipThrottle` em `VideosController`, precisa de decisão própria.
+  - **Rastro do ensaio:** o objeto de 10 GiB do vídeo `lB73yzTQbSk` e a linha dele ficaram no MinIO e no banco de dev. O vídeo de divergência ficou em `uploading` e será varrido como `upload_expired` pelo sweeper após 24 h.
+  - **`api.http`:** ganhou o fluxo completo (itens 10–17: iniciar, URLs de partes, listar partes, concluir, consultar, stream, download, thumbnail), com `# @no-redirect` nas rotas de `302`.
+  - **`CLAUDE.md` da raiz:** a fila deixou de ser "TBD" e passou a "pg-boss", e foi criada a seção "Videos (Phase 03)" com serviços, estados, endpoints públicos × internos e chaves de storage.
+  - **`nestjs-project/CLAUDE.md`:** ganhou os serviços novos, verificações de prontidão de MinIO e worker, e a seção "Videos Module" (rotas, layout, variáveis `S3_*`, comandos do worker, notas de teste). Cada arquivo, variável, script e símbolo citado foi conferido contra o código e o `compose.yaml`.
+  - **`openapi.json`:** foi regenerado com `npm run openapi:export` (pendência das SIs 03.5–03.11), com 522 linhas adicionadas, nada removido, as 7 rotas de vídeo e os DTOs `StartUploadDto`/`RequestPartUrlsDto`.
+
+## Final verification
+
+- `npx jest --runInBand`: 39/39 suites, 247/247 tests passing.
+- `npm run test:e2e -- --runInBand`: 7/7 suites, 74/74 tests passing.
+- `npx tsc --noEmit`: exit 0.
+- `npm run lint`: exit 0, no auto-fix changes.
+- `npm run build`: exit 0 (emits `dist/main.js` and `dist/worker/main.js`).
+
+## Out-of-scope follow-ups
+
+- **Throttler global vale para as rotas de vídeo.** O `ThrottlerGuard` da Fase 02 é `APP_GUARD` com `{ ttl: 60000, limit: 10 }` por rota. Upload de vídeo e polling de estado esbarram em `429`. Decidir limites próprios para `VideosController` (`@Throttle`/`@SkipThrottle`).
+- **`test:e2e` não roda em série.** O script `npm run test:e2e` é `jest --config ./test/jest-e2e.json`, sem `--runInBand`, embora o `nestjs-project/CLAUDE.md` diga que ele "already configured". Rodando como está, as suítes executam em paralelo no banco compartilhado e falham com violações de unique e FK (23/74 testes). O problema é anterior à Fase 03: `test/auth.e2e-spec.ts` também falha assim. Corrigir o script (`--runInBand`) ou o texto do `CLAUDE.md`.
+

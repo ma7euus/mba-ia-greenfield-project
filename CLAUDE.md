@@ -23,7 +23,7 @@ See `docs/diagrams/software-arch.mermaid` for the full diagram. Key containers:
 - **Video Worker** (FFmpeg) → consumes jobs from queue, processes videos, updates DB and storage
 - **Database** (PostgreSQL) → users, channels, videos, comments, likes
 - **Object Storage** (S3/MinIO) → video files and thumbnails
-- **Message Queue** (TBD) → video processing job queue
+- **Message Queue** (pg-boss on the same PostgreSQL, schema `pgboss`) → video processing job queue
 - **Email Service** (SMTP) → account confirmation and password recovery
 
 ## Docker Networking
@@ -36,6 +36,21 @@ Inside a container, `localhost` refers to the container itself, not the host mac
 - **Wrong:** `DB_HOST=localhost`
 
 This applies to all environment variables, configuration files, and code that references service hosts.
+
+## Videos (Phase 03)
+
+Upload and processing run across four Compose services (all in `nestjs-project/compose.yaml`):
+
+- `minio` — S3-compatible object storage. Inside Compose: `http://minio:9000`; from the host: `http://localhost:9010` (API) and `http://localhost:9011` (console). Bucket `streamtube-videos`, private.
+- `minio-init` — one-shot that creates the bucket and the app credential (`S3_ACCESS_KEY`); it exits with code 0.
+- `nestjs-api` — authorizes uploads and reads, and enqueues processing. **Video bytes never pass through the API.** Clients send parts straight to storage with presigned `UploadPart` URLs, and reads are `302` redirects to presigned `GET` URLs.
+- `video-worker` — a second Nest entrypoint (`src/worker/main.ts`, image `Dockerfile.worker` with FFmpeg 5.1 from Debian 12). It consumes the pg-boss queue `video.process`, runs `ffprobe` and extracts a JPEG thumbnail. It has no HTTP server and does not run the upload sweeper.
+
+Video state lives in `videos.processing_status`: `uploading → queued → processing → ready | failed`, or `uploading → upload_expired` when the 24 h session lapses (swept by the API every 10 min). `videos.status` stays `draft` in this phase.
+
+Presigned URLs returned to clients are signed for `S3_PUBLIC_ENDPOINT` (host-reachable). The worker signs its own URLs with `S3_INTERNAL_ENDPOINT`. Never hand a client a URL built for the internal endpoint.
+
+Storage keys: `videos/{videoId}/original` and `videos/{videoId}/thumbnail.jpg`.
 
 ## Working Principles
 
