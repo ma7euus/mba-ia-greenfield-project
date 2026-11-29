@@ -60,4 +60,11 @@ export class ChannelsService {
       );
     });
   }
+
+  /** The channel owned by `userId` (1:1, created at signup), or `null`. */
+  async findByUserId(userId: string): Promise<Channel | null> {
+    return this.dataSource
+      .getRepository(Channel)
+      .findOne({ where: { user_id: userId } });
+  }
 }

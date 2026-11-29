@@ -1,7 +1,7 @@
 # phase-03-videos — Progress
 
 **Status:** in_progress
-**SIs:** 3/12 completed
+**SIs:** 5/12 completed
 
 ### SI-03.1 — Infra: object storage no Compose e config S3
 - **Status:** completed
@@ -32,14 +32,25 @@
   - **Correção fora do SI:** `npx tsc --noEmit` acusou o `Buffer` passado como body do `fetch` em `src/storage/storage.service.integration-spec.ts` (SI-03.2); trocado por `new Uint8Array(body)`, só tipagem, e o teste foi reexecutado verde.
 
 ### SI-03.4 — Criar entidade Video e migration CreateVideos
-- **Status:** pending
-- **Tests:** pending
-- **Observations:** none
+- **Status:** completed
+- **Tests:** 8 passing (`src/videos/entities/video.entity.integration-spec.ts`, `src/database/migrations.integration-spec.ts`); suítes completas: 170 unit+integração e 52 e2e passing
+- **Observations:**
+  - **Desvio da ação 2:** a relação inversa `OneToMany` em `Channel` não foi adicionada. Os testes de integração existentes montam o `DataSource` com listas fixas `[User, Channel, RefreshToken, VerificationToken]`; com `Channel → Video`, todos falhariam por metadata ausente. A Fase 03 não navega canal → vídeos, então só o lado dono da FK (`Video.channel`, `ManyToOne`) existe; a inversa pode entrar quando a Fase 04 precisar listar vídeos do canal.
+  - Migration `1795915788940-CreateVideos` gerada pelo CLI e revisada: `size_bytes bigint`, `public_id varchar(11)` com índice único `UQ_videos_public_id`, enums `videos_status_enum`/`videos_processing_status_enum`, índice `(processing_status, upload_expires_at)` e FK `channel_id` `ON DELETE NO ACTION`. Aplicada no banco de desenvolvimento.
+  - `size_bytes` (bigint) e `duration_seconds` (numeric) têm transformer para `number`, porque o driver `pg` os devolve como string.
+  - `src/videos/videos.constants.ts` concentra estados, códigos de falha, limites de upload (10 GiB, 64 MiB, 24 h) e o tamanho do `public_id`.
+  - `cleanAllTables` passou a esvaziar `videos` antes de `channels` (FK), só quando a tabela existe.
+  - O teste de migrations agora aplica as 3, reverte `CreateVideos` (tabela e enums somem, o resto fica), reaplica, e mantém o caso antigo de revert dos tokens; o `afterAll` restaura o schema.
 
 ### SI-03.5 — Endpoint POST /videos (rascunho e sessão de upload)
-- **Status:** pending
-- **Tests:** pending
-- **Observations:** none
+- **Status:** completed
+- **Tests:** 19 passing — 14 unit/integração (`src/videos/public-id.util.spec.ts`, `src/videos/videos.service.spec.ts`, `src/videos/videos.service.integration-spec.ts`, `src/videos/videos.module.spec.ts`) + 5 E2E da spec (`test/videos-start-upload.e2e-spec.ts`)
+- **Observations:**
+  - **Desvio da ação 1:** o plano previa `TypeOrmModule.forFeature([Video, Channel])` no `VideosModule`. Para não ler a entidade de outro domínio direto (princípio de responsabilidade única do `CLAUDE.md`), o canal do dono é resolvido por um novo `ChannelsService.findByUserId` e o `VideosModule` importa `ChannelsModule`; `forFeature` registra só `Video`.
+  - O retry de colisão do `public_id` reconhece só `23505` na constraint `UQ_videos_public_id` (até 5 tentativas); qualquer outro erro do insert aborta o multipart (best-effort: falha do abort é logada e o erro original é relançado).
+  - Usuário sem canal é violação de invariante da Fase 02 (canal 1:1 criado no cadastro) e sobe como erro genérico, não como erro de domínio.
+  - `test/support/videos-e2e.ts` concentra o boot do `AppModule` com pipes/filtros do `main.ts` e o fluxo cadastro → confirmação → login, para as quatro specs E2E de vídeos.
+  - O `openapi.json` versionado ainda não inclui as rotas de vídeos; a regeneração fica para o fechamento (SI-03.12).
 
 ### SI-03.6 — Endpoints de partes e retomada do upload
 - **Status:** pending
