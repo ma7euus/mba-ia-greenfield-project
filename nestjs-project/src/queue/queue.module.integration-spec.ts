@@ -33,9 +33,9 @@ describe('QueueModule (integration)', () => {
       synchronize: false,
     });
     await dataSource.initialize();
-    const [{ exists }] = (await dataSource.query(
+    const [{ exists }] = await dataSource.query<{ exists: boolean }[]>(
       `SELECT EXISTS (SELECT 1 FROM information_schema.schemata WHERE schema_name = 'pgboss') AS exists`,
-    )) as { exists: boolean }[];
+    );
     expect(exists).toBe(true);
     await dataSource.destroy();
 

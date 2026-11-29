@@ -33,7 +33,7 @@ describe('VideosService', () => {
   let service: VideosService;
   const videoRepository = {
     create: jest.fn((row: Partial<Video>) => row),
-    save: jest.fn(),
+    save: jest.fn<Promise<Partial<Video>>, [Partial<Video>]>(),
     findOne: jest.fn(),
   };
   const channelsService = { findByUserId: jest.fn() };
@@ -85,7 +85,7 @@ describe('VideosService', () => {
         partCount: 2,
       });
       expect(result.publicId).toHaveLength(11);
-      const saved = videoRepository.save.mock.calls[0][0] as Video;
+      const saved = videoRepository.save.mock.calls[0][0];
       expect(saved.channel_id).toBe('channel-1');
       expect(saved.upload_id).toBe('upload-1');
       expect(saved.original_key).toBe(`videos/${saved.id}/original`);
@@ -116,10 +116,8 @@ describe('VideosService', () => {
       await service.startUpload('user-1', dto);
 
       expect(videoRepository.save).toHaveBeenCalledTimes(2);
-      const firstId = (videoRepository.save.mock.calls[0][0] as Video)
-        .public_id;
-      const secondId = (videoRepository.save.mock.calls[1][0] as Video)
-        .public_id;
+      const firstId = videoRepository.save.mock.calls[0][0].public_id;
+      const secondId = videoRepository.save.mock.calls[1][0].public_id;
       expect(secondId).not.toBe(firstId);
       expect(storageService.abortMultipartUpload).not.toHaveBeenCalled();
     });

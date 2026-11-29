@@ -1,7 +1,7 @@
 # phase-03-videos — Progress
 
 **Status:** in_progress
-**SIs:** 9/12 completed
+**SIs:** 10/12 completed
 
 ### SI-03.1 — Infra: object storage no Compose e config S3
 - **Status:** completed
@@ -93,9 +93,19 @@
   - Não houve entrada em `nest-cli.json`: o build padrão já compila `src/worker/`.
 
 ### SI-03.10 — Implementar processamento do vídeo no worker (duração, metadados e thumbnail)
-- **Status:** pending
-- **Tests:** pending
-- **Observations:** none
+- **Status:** completed
+- **Tests:** 20 passing em `src/worker` (`processing-error.classifier.spec.ts`, `ffmpeg.runner.integration-spec.ts`, `video.processor.integration-spec.ts`, `worker.module.integration-spec.ts`) — re-run de `src/videos` + E2E de vídeos: 62 + 16 passing; smoke ao vivo pelo `video-worker` do Compose levou um vídeo `queued` a `ready` (duração 2 s, thumbnail JPEG de 6,6 KB)
+- **Observations:**
+  - **Settlement por job:** o handler usa `work(..., { batchSize: 1, perJobResults: true })` e devolve `{ id, status }` — `deadletter` para `MEDIA_UNREADABLE` (falha terminal sem retry, conforme a doc do pg-boss v12), `failed` para erro transitório. `PROCESSING_FAILED` só é gravado quando `retryCount >= retryLimit` (3).
+  - **Idempotência:** o claim é um `UPDATE … WHERE processing_status IN ('queued','processing')`; redelivery para vídeo `ready`/`failed` é confirmada sem efeitos (`output: { skipped: true }`). Resultado e falha só são gravados enquanto `processing`; a chave do thumbnail é determinística.
+  - **Classificação:** `FfmpegExitError` (exit ≠ 0 num objeto cuja existência foi confirmada via `HeadObject`) e `MediaUnreadableError` (sem stream de vídeo, duração ≤ 0) são terminais; timeout (`FfmpegTimeoutError`), processo morto por sinal (`FfmpegKilledError`) e erros de storage/DB são transitórios. Objeto original ausente também é tratado como transitório.
+  - **Thumbnail:** `-ss` antes do `-i` no segundo 1 (ou na metade de clipes com menos de 2 s), `-frames:v 1 -f image2`; o ffmpeg lê direto da URL pré-assinada interna (HTTP Range), sem baixar o original. O arquivo temporário fica em `os.tmpdir()` e é removido em `finally`.
+  - **ffmpeg no `Dockerfile.dev`:** os testes de integração do worker rodam no container `nestjs-api`, então a imagem de dev também ganhou o `ffmpeg` (mesmo pacote Debian 5.1.9 do `Dockerfile.worker`).
+  - **Fixtures:** `src/worker/__fixtures__/sample.mp4` (2 s, 320x240, h264 + aac, 31 KB, gerado com `ffmpeg -f lavfi testsrc`) e `corrupt.mp4` (40 KB de bytes aleatórios).
+  - **Tipo `VideoMetadata`:** o `Record<string, unknown>` da coluna jsonb `metadata` não passa no `update()` do TypeORM; foi substituído por uma interface concreta na entidade, que também documenta o formato gravado.
+  - **Correção no `WorkerModule`:** o `forFeature` registra `Video`, `Channel` e `User`, porque sem as relações o TypeORM não inicializa o `DataSource` (`Entity metadata for Video#channel was not found`).
+  - **Worker ao vivo × testes:** com o `video-worker` ligado, o job pode ser consumido logo depois do `complete`. As asserções de banco em `videos-upload-complete.e2e-spec.ts` e `videos.service.integration-spec.ts` passaram de `toBe('queued')` para `not.toBe('uploading')`; a resposta HTTP continua afirmando `queued`.
+  - **Lint pendente das SIs anteriores corrigido:** o mock `save` em `videos.service.spec.ts` ganhou tipo (eram `no-unsafe-member-access`) e o `query` em `queue.module.integration-spec.ts` usa o genérico em vez de cast (`no-unnecessary-type-assertion`). `npx eslint src test` está limpo.
 
 ### SI-03.11 — Endpoints de consulta, streaming, download e thumbnail
 - **Status:** pending

@@ -17,6 +17,20 @@ import {
   type VideoStatus,
 } from '../videos.constants';
 
+/** Summary of the ffprobe output kept on `ready` (phase-03-videos/TD-14). */
+export interface VideoMetadata {
+  formatName: string | null;
+  bitRate: number | null;
+  sizeBytes: number | null;
+  streams: {
+    codecType: string | null;
+    codecName: string | null;
+    width: number | null;
+    height: number | null;
+    durationSeconds: number | null;
+  }[];
+}
+
 export interface VideoProcessingError {
   code: ProcessingErrorCode;
   message: string;
@@ -113,7 +127,7 @@ export class Video {
   duration_seconds: number | null;
 
   @Column({ type: 'jsonb', nullable: true })
-  metadata: Record<string, unknown> | null;
+  metadata: VideoMetadata | null;
 
   @Column({ type: 'jsonb', nullable: true })
   processing_error: VideoProcessingError | null;

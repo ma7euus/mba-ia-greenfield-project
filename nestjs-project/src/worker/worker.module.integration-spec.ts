@@ -23,7 +23,7 @@ describe('WorkerModule (integration)', () => {
   }, 30000);
 
   afterAll(async () => {
-    await module.close();
+    await module?.close();
   });
 
   it('should wire the database, storage and queue the worker needs', () => {

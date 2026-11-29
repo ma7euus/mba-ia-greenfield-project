@@ -115,7 +115,9 @@ describe('videos-upload-complete', () => {
 
     expect(response.body).toMatchObject({ processingStatus: 'queued' });
     const row = await videoRow();
-    expect(row.processing_status).toBe('queued');
+    // The live video-worker (Compose) may already have claimed the job, so the
+    // row can be past `queued`; the contract is that it left `uploading`.
+    expect(row.processing_status).not.toBe('uploading');
     expect(row.upload_id).toBeNull();
     const jobs = await boss.findJobs(QUEUE_NAMES.VIDEO_PROCESS, {
       key: row.id,
