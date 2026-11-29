@@ -1,7 +1,7 @@
 # phase-03-videos — Progress
 
 **Status:** in_progress
-**SIs:** 1/12 completed
+**SIs:** 2/12 completed
 
 ### SI-03.1 — Infra: object storage no Compose e config S3
 - **Status:** completed
@@ -14,9 +14,12 @@
   - `.env` local recebeu as mesmas chaves do `.env.example` (arquivo ignorado pelo git).
 
 ### SI-03.2 — Implementar StorageService (clientes S3, chaves e multipart)
-- **Status:** pending
-- **Tests:** pending
-- **Observations:** none
+- **Status:** completed
+- **Tests:** 11 passing (`src/storage/storage-keys.spec.ts`, `src/storage/storage.module.spec.ts`, `src/storage/storage.service.integration-spec.ts`)
+- **Observations:**
+  - MinIO só aplica o `Prefix` do `ListMultipartUploads` quando ele é a chave exata do objeto; com prefixo parcial (`videos/` ou `videos/{id}/`) a lista volta vazia. `listMultipartUploads` passou a listar sem `Prefix` e filtrar por `startsWith(prefix)` no serviço, o que funciona igual no MinIO e no AWS S3. Achado no 1º run (1 falha de 11), corrigido na 1ª tentativa; o teste agora também lista pelo prefixo raiz `videos/`, que o sweeper (SI-03.7) usa.
+  - O teste de integração aponta o endpoint público para o serviço `minio` do Compose, porque o Jest roda dentro da rede; a URL pública vista do host é verificada na SI-03.12.
+  - Confirmado contra o MinIO: URL pré-assinada de `UploadPart` sem `x-amz-checksum*`, PUT simples aceito, `206` + `Content-Range` com 1.024 bytes, `416` fora do intervalo e `Content-Disposition: attachment` no download.
 
 ### SI-03.3 — Infra: fila pg-boss e adaptador transacional TypeORM
 - **Status:** pending
