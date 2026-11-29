@@ -115,4 +115,50 @@ describe('VideosService (integration)', () => {
       createSpy.mockRestore();
     });
   });
+
+  describe('resume via part listing', () => {
+    it('should list only the confirmed parts and complete the set after re-sending the missing one', async () => {
+      const MIB = 1024 * 1024;
+      const session = await service.startUpload(ownerId, {
+        fileName: 'aula.mp4',
+        sizeBytes: 64 * MIB + MIB,
+        contentType: 'video/mp4',
+      });
+      const row = await videoRepository.findOneByOrFail({ id: session.id });
+      openUploads.push({ key: row.original_key, uploadId: row.upload_id! });
+      const { parts } = await service.requestPartUrls(
+        ownerId,
+        session.publicId,
+        { partNumbers: [1, 2] },
+      );
+      const put = async (url: string, size: number) => {
+        const response = await fetch(url, {
+          method: 'PUT',
+          body: new Uint8Array(Buffer.alloc(size, 0x61)),
+        });
+        expect(response.status).toBe(200);
+      };
+
+      await put(parts[0].url, 64 * MIB);
+      const afterFirst = await service.listUploadedParts(
+        ownerId,
+        session.publicId,
+      );
+      expect(afterFirst.parts).toEqual([
+        expect.objectContaining({ partNumber: 1, size: 64 * MIB }),
+      ]);
+
+      await put(parts[1].url, MIB);
+      const afterSecond = await service.listUploadedParts(
+        ownerId,
+        session.publicId,
+      );
+      expect(
+        afterSecond.parts.map((part) => [part.partNumber, part.size]),
+      ).toEqual([
+        [1, 64 * MIB],
+        [2, MIB],
+      ]);
+    }, 60000);
+  });
 });

@@ -4,6 +4,12 @@ import { QueryFailedError } from 'typeorm';
 import { ChannelsService } from '../channels/channels.service';
 import { StorageService } from '../storage/storage.service';
 import { Video } from './entities/video.entity';
+import {
+  InvalidPartNumberException,
+  UploadSessionExpiredException,
+  VideoNotFoundException,
+  VideoNotUploadingException,
+} from './videos.exceptions';
 import { titleFromFileName, VideosService } from './videos.service';
 
 const publicIdCollision = () =>
@@ -27,11 +33,14 @@ describe('VideosService', () => {
   const videoRepository = {
     create: jest.fn((row: Partial<Video>) => row),
     save: jest.fn(),
+    findOne: jest.fn(),
   };
   const channelsService = { findByUserId: jest.fn() };
   const storageService = {
     createMultipartUpload: jest.fn(),
     abortMultipartUpload: jest.fn(),
+    presignUploadPart: jest.fn(),
+    listParts: jest.fn(),
   };
 
   beforeEach(async () => {
@@ -131,6 +140,122 @@ describe('VideosService', () => {
       );
 
       await expect(service.startUpload('user-1', dto)).rejects.toBe(failure);
+    });
+  });
+
+  describe('upload session operations', () => {
+    const openVideo = (overrides: Partial<Video> = {}): Video =>
+      ({
+        id: 'video-1',
+        public_id: 'abcdefghijk',
+        channel_id: 'channel-1',
+        processing_status: 'uploading',
+        upload_id: 'upload-1',
+        part_size: 67108864,
+        part_count: 2,
+        original_key: 'videos/video-1/original',
+        upload_expires_at: new Date(Date.now() + 3600 * 1000),
+        ...overrides,
+      }) as Video;
+
+    beforeEach(() => {
+      storageService.presignUploadPart.mockImplementation(
+        (_key: string, _uploadId: string, partNumber: number) =>
+          Promise.resolve({
+            url: `https://storage/part-${partNumber}`,
+            expiresAt: new Date(),
+          }),
+      );
+      storageService.listParts.mockResolvedValue([
+        { partNumber: 1, size: 67108864, etag: '"e1"' },
+      ]);
+    });
+
+    it('should scope the lookup to the caller channel', async () => {
+      videoRepository.findOne.mockResolvedValue(openVideo());
+
+      await service.requestPartUrls('user-1', 'abcdefghijk', {
+        partNumbers: [1],
+      });
+
+      expect(videoRepository.findOne).toHaveBeenCalledWith({
+        where: { public_id: 'abcdefghijk', channel_id: 'channel-1' },
+      });
+    });
+
+    it('should presign one URL per requested part', async () => {
+      videoRepository.findOne.mockResolvedValue(openVideo());
+
+      const result = await service.requestPartUrls('user-1', 'abcdefghijk', {
+        partNumbers: [1, 2],
+      });
+
+      expect(result.parts.map((part) => part.partNumber)).toEqual([1, 2]);
+      expect(storageService.presignUploadPart).toHaveBeenCalledWith(
+        'videos/video-1/original',
+        'upload-1',
+        2,
+      );
+    });
+
+    it('should reject a part number above part_count without presigning', async () => {
+      videoRepository.findOne.mockResolvedValue(openVideo());
+
+      await expect(
+        service.requestPartUrls('user-1', 'abcdefghijk', { partNumbers: [3] }),
+      ).rejects.toBeInstanceOf(InvalidPartNumberException);
+      expect(storageService.presignUploadPart).not.toHaveBeenCalled();
+    });
+
+    it('should report VIDEO_NOT_FOUND for another channel without touching storage', async () => {
+      videoRepository.findOne.mockResolvedValue(null);
+
+      await expect(
+        service.listUploadedParts('user-2', 'abcdefghijk'),
+      ).rejects.toBeInstanceOf(VideoNotFoundException);
+      expect(storageService.listParts).not.toHaveBeenCalled();
+    });
+
+    it('should report UPLOAD_SESSION_EXPIRED once upload_expires_at has passed', async () => {
+      videoRepository.findOne.mockResolvedValue(
+        openVideo({ upload_expires_at: new Date(Date.now() - 1000) }),
+      );
+
+      await expect(
+        service.requestPartUrls('user-1', 'abcdefghijk', { partNumbers: [1] }),
+      ).rejects.toBeInstanceOf(UploadSessionExpiredException);
+    });
+
+    it('should report UPLOAD_SESSION_EXPIRED for a swept session', async () => {
+      videoRepository.findOne.mockResolvedValue(
+        openVideo({ processing_status: 'upload_expired', upload_id: null }),
+      );
+
+      await expect(
+        service.listUploadedParts('user-1', 'abcdefghijk'),
+      ).rejects.toBeInstanceOf(UploadSessionExpiredException);
+    });
+
+    it('should report VIDEO_NOT_UPLOADING once the upload was completed', async () => {
+      videoRepository.findOne.mockResolvedValue(
+        openVideo({ processing_status: 'queued', upload_id: null }),
+      );
+
+      await expect(
+        service.requestPartUrls('user-1', 'abcdefghijk', { partNumbers: [1] }),
+      ).rejects.toBeInstanceOf(VideoNotUploadingException);
+    });
+
+    it('should return the confirmed parts with the session layout', async () => {
+      videoRepository.findOne.mockResolvedValue(openVideo());
+
+      const result = await service.listUploadedParts('user-1', 'abcdefghijk');
+
+      expect(result).toMatchObject({
+        partSize: 67108864,
+        partCount: 2,
+        parts: [{ partNumber: 1, size: 67108864, etag: '"e1"' }],
+      });
     });
   });
 });

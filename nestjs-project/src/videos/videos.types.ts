@@ -12,3 +12,16 @@ export interface StartUploadResponse {
   partCount: number;
   uploadExpiresAt: string;
 }
+
+/** Response of POST /videos/:publicId/upload/parts. */
+export interface PartUrlsResponse {
+  parts: { partNumber: number; url: string; expiresAt: string }[];
+}
+
+/** Response of GET /videos/:publicId/upload/parts. */
+export interface UploadedPartsResponse {
+  partSize: number;
+  partCount: number;
+  uploadExpiresAt: string;
+  parts: { partNumber: number; size: number; etag: string }[];
+}

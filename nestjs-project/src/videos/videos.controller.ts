@@ -1,4 +1,12 @@
-import { Body, Controller, Post } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Param,
+  Post,
+} from '@nestjs/common';
 import {
   ApiBearerAuth,
   ApiOperation,
@@ -9,9 +17,14 @@ import {
 import type { JwtPayload } from '../auth/auth.types';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { ApiErrorEnvelope } from '../common/openapi/api-error-envelope.dto';
+import { RequestPartUrlsDto } from './dto/request-part-urls.dto';
 import { StartUploadDto } from './dto/start-upload.dto';
 import { VideosService } from './videos.service';
-import type { StartUploadResponse } from './videos.types';
+import type {
+  PartUrlsResponse,
+  StartUploadResponse,
+  UploadedPartsResponse,
+} from './videos.types';
 
 @ApiTags('videos')
 @ApiBearerAuth('access-token')
@@ -56,5 +69,62 @@ export class VideosController {
     @Body() dto: StartUploadDto,
   ): Promise<StartUploadResponse> {
     return this.videosService.startUpload(user.sub, dto);
+  }
+
+  @Post(':publicId/upload/parts')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Request presigned upload-part URLs',
+    description:
+      'Returns presigned UploadPart URLs (valid for 1 h) that the client PUTs directly to storage.',
+  })
+  @ApiResponse({ status: 200, description: 'Presigned URLs per part' })
+  @ApiResponse({
+    status: 404,
+    description: 'Video not found (VIDEO_NOT_FOUND)',
+    schema: { $ref: getSchemaPath(ApiErrorEnvelope) },
+  })
+  @ApiResponse({
+    status: 409,
+    description:
+      'Session not open (VIDEO_NOT_UPLOADING) or expired (UPLOAD_SESSION_EXPIRED)',
+    schema: { $ref: getSchemaPath(ApiErrorEnvelope) },
+  })
+  @ApiResponse({
+    status: 422,
+    description: 'Part number outside 1..partCount (INVALID_PART_NUMBER)',
+    schema: { $ref: getSchemaPath(ApiErrorEnvelope) },
+  })
+  async requestPartUrls(
+    @CurrentUser() user: JwtPayload,
+    @Param('publicId') publicId: string,
+    @Body() dto: RequestPartUrlsDto,
+  ): Promise<PartUrlsResponse> {
+    return this.videosService.requestPartUrls(user.sub, publicId, dto);
+  }
+
+  @Get(':publicId/upload/parts')
+  @ApiOperation({
+    summary: 'List uploaded parts',
+    description:
+      'Lists the parts the storage already confirmed, so an interrupted upload resumes with only the missing parts.',
+  })
+  @ApiResponse({ status: 200, description: 'Confirmed parts' })
+  @ApiResponse({
+    status: 404,
+    description: 'Video not found (VIDEO_NOT_FOUND)',
+    schema: { $ref: getSchemaPath(ApiErrorEnvelope) },
+  })
+  @ApiResponse({
+    status: 409,
+    description:
+      'Session not open (VIDEO_NOT_UPLOADING) or expired (UPLOAD_SESSION_EXPIRED)',
+    schema: { $ref: getSchemaPath(ApiErrorEnvelope) },
+  })
+  async listUploadedParts(
+    @CurrentUser() user: JwtPayload,
+    @Param('publicId') publicId: string,
+  ): Promise<UploadedPartsResponse> {
+    return this.videosService.listUploadedParts(user.sub, publicId);
   }
 }

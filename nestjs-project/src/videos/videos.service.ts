@@ -6,6 +6,7 @@ import { QueryFailedError, Repository } from 'typeorm';
 import { ChannelsService } from '../channels/channels.service';
 import { STORAGE_KEYS } from '../storage/storage-keys';
 import { StorageService } from '../storage/storage.service';
+import type { RequestPartUrlsDto } from './dto/request-part-urls.dto';
 import type { StartUploadDto } from './dto/start-upload.dto';
 import { Video } from './entities/video.entity';
 import { generatePublicId } from './public-id.util';
@@ -14,7 +15,17 @@ import {
   VIDEO_PROCESSING_STATUS,
   VIDEO_STATUS,
 } from './videos.constants';
-import type { StartUploadResponse } from './videos.types';
+import {
+  InvalidPartNumberException,
+  UploadSessionExpiredException,
+  VideoNotFoundException,
+  VideoNotUploadingException,
+} from './videos.exceptions';
+import type {
+  PartUrlsResponse,
+  StartUploadResponse,
+  UploadedPartsResponse,
+} from './videos.types';
 
 const PG_UNIQUE_VIOLATION = '23505';
 const PUBLIC_ID_CONSTRAINT = 'UQ_videos_public_id';
@@ -109,6 +120,86 @@ export class VideosService {
       partCount: video.part_count,
       uploadExpiresAt: video.upload_expires_at.toISOString(),
     };
+  }
+
+  /** Presigned UploadPart URLs (1 h) for the requested parts (phase-03-videos/TD-04, TD-05). */
+  async requestPartUrls(
+    userId: string,
+    publicId: string,
+    dto: RequestPartUrlsDto,
+  ): Promise<PartUrlsResponse> {
+    const video = await this.findOwnedVideo(userId, publicId);
+    this.assertUploadSessionOpen(video);
+    for (const partNumber of dto.partNumbers) {
+      if (partNumber > video.part_count) {
+        throw new InvalidPartNumberException(partNumber, video.part_count);
+      }
+    }
+
+    const parts = await Promise.all(
+      dto.partNumbers.map(async (partNumber) => {
+        const { url, expiresAt } = await this.storageService.presignUploadPart(
+          video.original_key,
+          video.upload_id!,
+          partNumber,
+        );
+        return { partNumber, url, expiresAt: expiresAt.toISOString() };
+      }),
+    );
+    return { parts };
+  }
+
+  /** Parts the storage already confirmed — the resume point (phase-03-videos/TD-04). */
+  async listUploadedParts(
+    userId: string,
+    publicId: string,
+  ): Promise<UploadedPartsResponse> {
+    const video = await this.findOwnedVideo(userId, publicId);
+    this.assertUploadSessionOpen(video);
+    const parts = await this.storageService.listParts(
+      video.original_key,
+      video.upload_id!,
+    );
+    return {
+      partSize: video.part_size,
+      partCount: video.part_count,
+      uploadExpiresAt: video.upload_expires_at.toISOString(),
+      parts,
+    };
+  }
+
+  /**
+   * Loads the video scoped to the caller's channel, before any storage call.
+   * Another channel's video and an unknown `publicId` are indistinguishable
+   * (`404`), so a draft's existence is never confirmed (phase-03-videos/TD-09).
+   */
+  private async findOwnedVideo(
+    userId: string,
+    publicId: string,
+  ): Promise<Video> {
+    const channel = await this.channelsService.findByUserId(userId);
+    if (!channel) throw new VideoNotFoundException();
+    const video = await this.videoRepository.findOne({
+      where: { public_id: publicId, channel_id: channel.id },
+    });
+    if (!video) throw new VideoNotFoundException();
+    return video;
+  }
+
+  private assertUploadSessionOpen(video: Video): void {
+    if (
+      video.processing_status === VIDEO_PROCESSING_STATUS.UPLOAD_EXPIRED ||
+      (video.processing_status === VIDEO_PROCESSING_STATUS.UPLOADING &&
+        video.upload_expires_at.getTime() <= Date.now())
+    ) {
+      throw new UploadSessionExpiredException();
+    }
+    if (
+      video.processing_status !== VIDEO_PROCESSING_STATUS.UPLOADING ||
+      !video.upload_id
+    ) {
+      throw new VideoNotUploadingException();
+    }
   }
 
   private async insertWithUniquePublicId(

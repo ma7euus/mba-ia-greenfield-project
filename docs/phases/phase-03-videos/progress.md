@@ -1,7 +1,7 @@
 # phase-03-videos — Progress
 
 **Status:** in_progress
-**SIs:** 5/12 completed
+**SIs:** 6/12 completed
 
 ### SI-03.1 — Infra: object storage no Compose e config S3
 - **Status:** completed
@@ -53,9 +53,12 @@
   - O `openapi.json` versionado ainda não inclui as rotas de vídeos; a regeneração fica para o fechamento (SI-03.12).
 
 ### SI-03.6 — Endpoints de partes e retomada do upload
-- **Status:** pending
-- **Tests:** pending
-- **Observations:** none
+- **Status:** completed
+- **Tests:** 25 passing — 20 unit/integração (`src/videos/videos.service.spec.ts`, `src/videos/videos.service.integration-spec.ts`) + 5 E2E da spec (`test/videos-upload-parts.e2e-spec.ts`)
+- **Observations:**
+  - `findOwnedVideo` resolve o canal pelo JWT e busca por (`public_id`, `channel_id`) antes de qualquer chamada ao storage; vídeo de outro canal e `publicId` inexistente respondem o mesmo `404 VIDEO_NOT_FOUND`.
+  - Ordem das checagens de sessão: `upload_expired` ou `upload_expires_at` vencido → `409 UPLOAD_SESSION_EXPIRED`; qualquer outro estado ≠ `uploading` → `409 VIDEO_NOT_UPLOADING`; só então o teto `part_count` → `422 INVALID_PART_NUMBER`.
+  - O DTO cobre lista não vazia, inteiros ≥ 1 e sem repetição (`400`); o teto depende do vídeo e fica no service, como na Validation Rules do plano.
 
 ### SI-03.7 — Implementar sweeper de sessões de upload abandonadas
 - **Status:** pending
